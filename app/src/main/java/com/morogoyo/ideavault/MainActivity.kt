@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.morogoyo.ideavault.capture.CaptureActivity
 import com.morogoyo.ideavault.capture.CaptureModeExtra
 import com.morogoyo.ideavault.core.DefaultProjects
+import com.morogoyo.ideavault.widget.WidgetLockRefresh
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,6 +41,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        WidgetLockRefresh.refreshAll(this)
     }
 }
 

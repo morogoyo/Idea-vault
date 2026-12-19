@@ -37,6 +37,15 @@ object WidgetStateMapper {
     const val LARGE_WIDTH_DP: Int = 560
     const val LARGE_HEIGHT_DP: Int = 380
 
+    const val COMPACT_BUTTON_DP: Int = 48
+    const val COMPACT_GAP_DP: Int = 8
+    const val COMPACT_HORIZONTAL_PADDING_DP: Int = 8
+
+    fun compactCaptureRowWidthDp(): Int =
+        (3 * COMPACT_BUTTON_DP) + (2 * COMPACT_GAP_DP) + (2 * COMPACT_HORIZONTAL_PADDING_DP)
+
+    fun compactCaptureRowFits(): Boolean = compactCaptureRowWidthDp() <= COMPACT_WIDTH_DP
+
     fun bucketFor(widthDp: Int, heightDp: Int): WidgetSizeBucket {
         return when {
             widthDp >= LARGE_WIDTH_DP && heightDp >= LARGE_HEIGHT_DP -> WidgetSizeBucket.LARGE

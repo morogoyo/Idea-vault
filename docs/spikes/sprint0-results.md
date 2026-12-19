@@ -8,20 +8,32 @@ These commands were run on the Sprint 0 VM build for `feature/iv-sprint0-bootstr
 
 | Check | Command | Result |
 |---|---|---|
-| Pure-Kotlin import guard | `./scripts/verify-core-pure-kotlin.sh` | PASS — no `android` / `androidx` imports in `:core` |
-| Pure-Kotlin import guard | `./gradlew verifyCorePureKotlin` | PASS — scanned 15 files; BUILD SUCCESSFUL |
-| Unit tests | `./gradlew test` | PASS — 29 tests, 0 failures (debug+release unit-test tasks included) |
-| Debug build | `./gradlew assembleDebug` | PASS — BUILD SUCCESSFUL; `app/build/outputs/apk/debug/app-debug.apk` |
+| Pure-Kotlin import guard | `./scripts/verify-core-pure-kotlin.sh` | PASS — no Android references or Android dependencies in `:core` |
+| Pure-Kotlin import guard | `./gradlew :core:verifyCorePureKotlin` | PASS — scanned 15 files; BUILD SUCCESSFUL |
+| Unit tests | `./gradlew testDebugUnitTest` plus `:core:test` and `:sync-contracts:test` | PASS — 26 debug/JVM tests, 0 failures |
+| Debug build | `./gradlew assembleDebug` | PASS — BUILD SUCCESSFUL |
 | Android Lint | `./gradlew lintDebug` | PASS — BUILD SUCCESSFUL |
-| Public-repo hygiene | `./scripts/public-repo-hygiene.sh` and `./gradlew hygieneCheck` | PASS — no forbidden internal references |
+| Public-repo hygiene | `./scripts/public-repo-hygiene.sh` | PASS — no forbidden internal references |
 | Secrets scan | `./scripts/secrets-scan.sh` | PASS — no credential-shaped strings found |
 
 What these checks cover:
 
-- `:core` is a Kotlin/JVM module and the import guard fails the build if any `import android.` or `import androidx.` line is present.
+- `:core` is a Kotlin/JVM module. The purity guard fails the build on `android.` / `androidx.` references anywhere in `:core` Kotlin source, not only `import` lines, and fails if `core/build.gradle.kts` declares Android plugins or Android dependencies.
 - Widget size-bucket mapping and locked capture-only state are unit-tested: locked renders expose zero idea previews, titles or snippets, and Compact / Medium / Large map from the provisional dp breakpoints.
-- Voice lock-gating is unit-tested: recording is blocked while the keyguard is locked.
+- Compact capture-row math is unit-tested: `3 × 48 dp + 2 × 8 dp gaps + 2 × 8 dp padding = 176 dp`, which fits the 180 dp Compact minimum.
+- Voice lock-gating is unit-tested: recording is blocked while the device or keyguard is locked.
+- Palm-rejection helpers are unit-tested, including canceled MotionEvent-equivalent flags.
 - `:sync-contracts` adapter contract tests cover write, idempotent retry, collision rename and rejection of live database files.
+
+## Android 8+ widget lock refresh
+
+Starting with Android 8 (API 26), manifest-declared receivers do not receive implicit broadcasts such as `USER_PRESENT`, `SCREEN_OFF`, and `SCREEN_ON`. Idea Vault therefore:
+
+- Re-reads `KeyguardManager.isDeviceLocked || KeyguardManager.isKeyguardLocked` on every widget render in `provideGlance`.
+- Registers a runtime `BroadcastReceiver` for those lock/screen actions while the app process is active.
+- Refreshes widget state from `MainActivity.onResume`.
+
+A process that is not running cannot receive the runtime broadcasts. The next widget render still evaluates the current lock state before drawing content. Physical confirmation of lock/unlock re-render on the target launcher remains a Spike A tablet check.
 
 ## (b) Pending physical tablet / emulator latency checks
 
@@ -40,6 +52,7 @@ A physical tablet was not available for this Sprint 0 branch. Record the followi
 | Large widget dp size | |
 | Widget resize verification (`horizontal\|vertical`, ≥3 buckets) | |
 | Locked widget shows capture buttons only | |
+| Lock/unlock widget re-render on the target launcher | |
 | Text capture open p50 / p90 (cold, ≥5 runs) | |
 | Text capture open p50 / p90 (warm, ≥5 runs) | |
 | Stylus capture open p50 / p90 (cold, ≥5 runs) | |

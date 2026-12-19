@@ -1,6 +1,7 @@
 package com.morogoyo.ideavault.capture
 
 import android.graphics.Matrix
+import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -12,6 +13,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier as ComposeModifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
@@ -37,6 +40,7 @@ fun InkCanvas(modifier: ComposeModifier = ComposeModifier) {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun InkAuthoringSurface() {
     val finished = remember { mutableStateListOf<InkStroke>() }
@@ -56,7 +60,31 @@ private fun InkAuthoringSurface() {
         return
     }
     val identity = remember { Matrix() }
-    Box(modifier = ComposeModifier.fillMaxSize()) {
+    var stylusDown by remember { mutableStateOf(false) }
+    var stylusSeen by remember { mutableStateOf(false) }
+    Box(
+        modifier = ComposeModifier
+            .fillMaxSize()
+            .pointerInteropFilter { event ->
+                val canceled = event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                    (event.flags and MotionEvent.FLAG_CANCELED) != 0
+                val toolType = event.getToolType(0)
+                if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+                    stylusSeen = true
+                    stylusDown = event.actionMasked != MotionEvent.ACTION_UP &&
+                        event.actionMasked != MotionEvent.ACTION_CANCEL
+                }
+                val allow = PalmRejection.shouldDrawMotionEvent(
+                    toolType = toolType,
+                    canceled = canceled,
+                    stylusCurrentlyDown = stylusDown,
+                    stylusSeenRecently = stylusSeen,
+                    fingerDrawingEnabled = false,
+                )
+                // Consume rejected palm / canceled events so InProgressStrokes never sees them.
+                !allow
+            },
+    ) {
         Canvas(modifier = ComposeModifier.fillMaxSize()) {
             val native = drawContext.canvas.nativeCanvas
             finished.forEach { stroke ->
@@ -79,6 +107,7 @@ private fun FallbackInkSurface() {
     val paths = remember { mutableStateListOf<List<Offset>>() }
     var current by remember { mutableStateOf(listOf<Offset>()) }
     var stylusSeen by remember { mutableStateOf(false) }
+    var stylusDown by remember { mutableStateOf(false) }
     Canvas(
         modifier = ComposeModifier
             .fillMaxSize()
@@ -88,9 +117,14 @@ private fun FallbackInkSurface() {
                         current = listOf(offset)
                     },
                     onDragEnd = {
+                        stylusDown = false
                         if (current.isNotEmpty()) {
                             paths.add(current)
                         }
+                        current = emptyList()
+                    },
+                    onDragCancel = {
+                        stylusDown = false
                         current = emptyList()
                     },
                     onDrag = { change, _ ->
@@ -102,10 +136,11 @@ private fun FallbackInkSurface() {
                         }
                         if (tool == PointerTool.STYLUS || tool == PointerTool.ERASER) {
                             stylusSeen = true
+                            stylusDown = true
                         }
                         val draw = PalmRejection.shouldDraw(
                             tool = tool,
-                            stylusCurrentlyDown = false,
+                            stylusCurrentlyDown = stylusDown,
                             stylusSeenRecently = stylusSeen,
                             fingerDrawingEnabled = false,
                         )

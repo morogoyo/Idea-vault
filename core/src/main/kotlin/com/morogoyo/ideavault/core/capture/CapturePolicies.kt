@@ -5,10 +5,17 @@ package com.morogoyo.ideavault.core.capture
  * keyguard is not locked.
  */
 object VoiceCaptureGate {
-    fun canStartRecording(keyguardLocked: Boolean): Boolean = !keyguardLocked
+    fun isLocked(deviceLocked: Boolean, keyguardLocked: Boolean): Boolean =
+        deviceLocked || keyguardLocked
 
-    fun waitingForUnlock(requestedVoice: Boolean, keyguardLocked: Boolean): Boolean =
-        requestedVoice && keyguardLocked
+    fun canStartRecording(keyguardLocked: Boolean, deviceLocked: Boolean = keyguardLocked): Boolean =
+        !isLocked(deviceLocked = deviceLocked, keyguardLocked = keyguardLocked)
+
+    fun waitingForUnlock(
+        requestedVoice: Boolean,
+        keyguardLocked: Boolean,
+        deviceLocked: Boolean = keyguardLocked,
+    ): Boolean = requestedVoice && isLocked(deviceLocked = deviceLocked, keyguardLocked = keyguardLocked)
 }
 
 enum class PointerTool {
@@ -41,4 +48,38 @@ object PalmRejection {
             PointerTool.UNKNOWN -> false
         }
     }
+
+    fun toolFromMotionType(toolType: Int): PointerTool = when (toolType) {
+        MotionEventTools.TOOL_TYPE_FINGER -> PointerTool.FINGER
+        MotionEventTools.TOOL_TYPE_STYLUS -> PointerTool.STYLUS
+        MotionEventTools.TOOL_TYPE_ERASER -> PointerTool.ERASER
+        else -> PointerTool.UNKNOWN
+    }
+
+    fun shouldDrawMotionEvent(
+        toolType: Int,
+        canceled: Boolean,
+        stylusCurrentlyDown: Boolean,
+        stylusSeenRecently: Boolean,
+        fingerDrawingEnabled: Boolean,
+    ): Boolean {
+        if (canceled) return false
+        return shouldDraw(
+            tool = toolFromMotionType(toolType),
+            stylusCurrentlyDown = stylusCurrentlyDown,
+            stylusSeenRecently = stylusSeenRecently,
+            fingerDrawingEnabled = fingerDrawingEnabled,
+        )
+    }
+}
+
+/**
+ * Values match platform MotionEvent tool types and FLAG_CANCELED so the ink
+ * canvas can pass those integers without putting platform APIs in :core.
+ */
+object MotionEventTools {
+    const val TOOL_TYPE_FINGER: Int = 1
+    const val TOOL_TYPE_STYLUS: Int = 2
+    const val TOOL_TYPE_ERASER: Int = 4
+    const val FLAG_CANCELED: Int = 0x20
 }

@@ -39,10 +39,13 @@ class IdeaVaultWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val locked = isDeviceLocked(context)
-        // Locked renders never load idea data (D6 / A16).
-        val recent = if (locked) emptyList() else emptyList<WidgetIdeaPreview>()
         provideContent {
+            // Re-read lock state on every render. Android 8+ does not deliver
+            // USER_PRESENT / SCREEN_OFF / SCREEN_ON to manifest receivers.
+            val locked = isDeviceLocked(context)
+            // Sprint 0 has no encrypted idea store yet, so unlocked renders also have no previews.
+            // Locked renders still skip idea data entirely (D6 / A16).
+            val recent = if (locked) emptyList() else emptyList<WidgetIdeaPreview>()
             val size = LocalSize.current
             val model = WidgetStateMapper.map(
                 widthDp = size.width.value.toInt(),
@@ -56,17 +59,23 @@ class IdeaVaultWidget : GlanceAppWidget() {
 
     private fun isDeviceLocked(context: Context): Boolean {
         val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        return keyguard.isKeyguardLocked
+        return keyguard.isDeviceLocked || keyguard.isKeyguardLocked
     }
 }
 
 @Composable
 private fun IdeaVaultWidgetContent(model: WidgetRenderModel) {
+    val compact = model.bucket == WidgetSizeBucket.COMPACT
+    val horizontalPadding = if (compact) {
+        WidgetStateMapper.COMPACT_HORIZONTAL_PADDING_DP.dp
+    } else {
+        12.dp
+    }
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
             .background(ColorProvider(Color(0xFFEEEFF4)))
-            .padding(12.dp),
+            .padding(horizontal = horizontalPadding, vertical = 8.dp),
         verticalAlignment = Alignment.Top,
         horizontalAlignment = Alignment.Start,
     ) {
@@ -79,7 +88,7 @@ private fun IdeaVaultWidgetContent(model: WidgetRenderModel) {
         )
         if (model.locked) {
             Text(
-                text = model.lockedMessage ?: "Capture only while locked",
+                text = "Lock · ${model.lockedMessage ?: "Capture only while locked"}",
                 style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
             )
             Spacer(modifier = GlanceModifier.height(8.dp))
@@ -109,15 +118,22 @@ private fun IdeaVaultWidgetContent(model: WidgetRenderModel) {
 
 @Composable
 private fun CaptureButtons(model: WidgetRenderModel) {
-    val target = model.captureTouchTargetDp.dp
+    val compact = model.bucket == WidgetSizeBucket.COMPACT
+    val target = if (compact) {
+        WidgetStateMapper.COMPACT_BUTTON_DP.dp
+    } else {
+        model.captureTouchTargetDp.dp
+    }
+    val gap = if (compact) WidgetStateMapper.COMPACT_GAP_DP.dp else 12.dp
+    val voiceLabel = if (model.locked) "Voice · unlock" else "Voice"
     Row(
         modifier = GlanceModifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CaptureChip("Voice", "voice", target)
-        Spacer(modifier = GlanceModifier.width(12.dp))
+        CaptureChip(voiceLabel, "voice", target)
+        Spacer(modifier = GlanceModifier.width(gap))
         CaptureChip("Stylus", "stylus", target)
-        Spacer(modifier = GlanceModifier.width(12.dp))
+        Spacer(modifier = GlanceModifier.width(gap))
         CaptureChip("Text", "text", target)
     }
 }
@@ -129,7 +145,6 @@ private fun CaptureChip(label: String, mode: String, target: androidx.compose.ui
         modifier = GlanceModifier
             .height(target)
             .width(target)
-            .padding(4.dp)
             .background(ColorProvider(Color(0xFFDCE1FF)))
             .clickable(captureAction(mode)),
         style = TextStyle(color = ColorProvider(Color(0xFF1A2659))),

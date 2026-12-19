@@ -69,11 +69,7 @@ class CaptureActivity : ComponentActivity() {
         val mode = CaptureModeExtra.normalize(intent.getStringExtra(CaptureModeExtra.KEY))
         modeState.value = mode
         if (mode == CaptureModeExtra.VOICE) {
-            if (VoiceCaptureGate.waitingForUnlock(requestedVoice = true, keyguardLocked = isKeyguardLocked())) {
-                waitingForUnlockState.value = true
-            } else {
-                ensureMicPermissionThenRecord()
-            }
+            beginVoiceCapture()
         }
         setContent {
             MaterialTheme {
@@ -92,7 +88,23 @@ class CaptureActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        modeState.value = CaptureModeExtra.normalize(intent.getStringExtra(CaptureModeExtra.KEY))
+        val mode = CaptureModeExtra.normalize(intent.getStringExtra(CaptureModeExtra.KEY))
+        modeState.value = mode
+        if (mode == CaptureModeExtra.VOICE) {
+            beginVoiceCapture()
+        } else {
+            stopVoiceCapture()
+        }
+    }
+
+    private fun beginVoiceCapture() {
+        if (VoiceCaptureGate.waitingForUnlock(requestedVoice = true, keyguardLocked = isKeyguardLocked())) {
+            waitingForUnlockState.value = true
+            requestUnlock()
+        } else {
+            waitingForUnlockState.value = false
+            ensureMicPermissionThenRecord()
+        }
     }
 
     override fun onDestroy() {
@@ -102,7 +114,10 @@ class CaptureActivity : ComponentActivity() {
 
     private fun isKeyguardLocked(): Boolean {
         val keyguard = getSystemService(KeyguardManager::class.java)
-        return keyguard.isKeyguardLocked
+        return VoiceCaptureGate.isLocked(
+            deviceLocked = keyguard.isDeviceLocked,
+            keyguardLocked = keyguard.isKeyguardLocked,
+        )
     }
 
     private fun requestUnlock() {

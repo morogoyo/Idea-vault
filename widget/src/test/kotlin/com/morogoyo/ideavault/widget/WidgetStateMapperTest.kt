@@ -54,4 +54,12 @@ class WidgetStateMapperTest {
         assertTrue(model.minTouchTargetDp >= 48)
         assertTrue(model.captureTouchTargetDp >= 48)
     }
+
+    @Test
+    fun compactCaptureRowFitsMinimumWidth() {
+        assertEquals(48, WidgetStateMapper.COMPACT_BUTTON_DP)
+        assertTrue(WidgetStateMapper.compactCaptureRowFits())
+        assertTrue(WidgetStateMapper.compactCaptureRowWidthDp() <= 180)
+        assertEquals(176, WidgetStateMapper.compactCaptureRowWidthDp())
+    }
 }

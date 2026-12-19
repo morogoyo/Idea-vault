@@ -6,35 +6,10 @@ plugins {
     alias(libs.plugins.kotlin.compose) apply false
 }
 
-val coreSourceRoot = layout.projectDirectory.dir("core/src")
-
 tasks.register("verifyCorePureKotlin") {
     group = "verification"
-    description = "Fails if any :core source file imports android.* or androidx.*."
-    val sources = fileTree(coreSourceRoot) {
-        include("**/*.kt", "**/*.kts", "**/*.java")
-    }
-    inputs.files(sources)
-    doLast {
-        val importPattern = Regex("""^\s*import\s+(android|androidx)\.""")
-        val violations = mutableListOf<String>()
-        sources.files.sortedBy { it.path }.forEach { file ->
-            file.readLines().forEachIndexed { index, line ->
-                if (importPattern.containsMatchIn(line)) {
-                    violations += "${file.relativeTo(rootDir)}:${index + 1}: $line"
-                }
-            }
-        }
-        if (violations.isNotEmpty()) {
-            throw GradleException(
-                buildString {
-                    appendLine(":core must stay pure Kotlin (ADR-IV-01). Forbidden imports:")
-                    violations.forEach { appendLine("  $it") }
-                },
-            )
-        }
-        logger.lifecycle("verifyCorePureKotlin: scanned ${sources.files.size} files; no android/androidx imports.")
-    }
+    description = "Runs the :core pure-Kotlin purity check."
+    dependsOn(":core:verifyCorePureKotlin")
 }
 
 tasks.register("hygieneCheck") {
@@ -80,6 +55,6 @@ tasks.register("hygieneCheck") {
 
 subprojects {
     tasks.matching { it.name == "check" }.configureEach {
-        dependsOn(rootProject.tasks.named("verifyCorePureKotlin"))
+        dependsOn(":core:verifyCorePureKotlin")
     }
 }

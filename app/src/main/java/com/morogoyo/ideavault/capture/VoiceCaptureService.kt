@@ -39,11 +39,23 @@ class VoiceCaptureService : Service() {
     }
 
     private fun startRecordingIfUnlocked() {
-        val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        if (!VoiceCaptureGate.canStartRecording(locked)) {
+        // Always enter the foreground first so a locked start cannot trip
+        // ForegroundServiceDidNotStartInTimeException on API 26+.
+        promoteToForeground()
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val locked = VoiceCaptureGate.isLocked(
+            deviceLocked = keyguard.isDeviceLocked,
+            keyguardLocked = keyguard.isKeyguardLocked,
+        )
+        if (!VoiceCaptureGate.canStartRecording(keyguardLocked = locked)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
+        startRecorder()
+    }
+
+    private fun promoteToForeground() {
         createChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -55,12 +67,12 @@ class VoiceCaptureService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        startRecorder()
     }
 
     private fun startRecorder() {
         stopRecording()
-        val file = File(cacheDir, "voice-capture-${System.currentTimeMillis()}.m4a")
+        val directory = File(filesDir, "voice").apply { mkdirs() }
+        val file = File(directory, "voice-capture-${System.currentTimeMillis()}.m4a")
         outputFile = file
         val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(this)
@@ -68,13 +80,21 @@ class VoiceCaptureService : Service() {
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
-        recorder = mediaRecorder.apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setOutputFile(file.absolutePath)
-            prepare()
-            start()
+        try {
+            mediaRecorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = mediaRecorder
+        } catch (_: Exception) {
+            runCatching { mediaRecorder.release() }
+            recorder = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
     }
 

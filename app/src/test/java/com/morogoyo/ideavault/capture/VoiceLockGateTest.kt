@@ -10,6 +10,8 @@ class VoiceLockGateTest {
     fun recordingDoesNotStartWhileLocked() {
         assertFalse(VoiceCaptureGate.canStartRecording(keyguardLocked = true))
         assertTrue(VoiceCaptureGate.waitingForUnlock(requestedVoice = true, keyguardLocked = true))
+        assertFalse(VoiceCaptureGate.canStartRecording(keyguardLocked = false, deviceLocked = true))
+        assertTrue(VoiceCaptureGate.isLocked(deviceLocked = true, keyguardLocked = false))
     }
 
     @Test
