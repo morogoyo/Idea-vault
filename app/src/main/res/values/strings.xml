@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Idea Vault</string>
+    <string name="capture_text_title">New idea</string>
+    <string name="capture_stylus_title">Handwritten idea</string>
+    <string name="capture_voice_title">Voice idea</string>
+    <string name="unlock_to_record">Unlock to record a voice idea</string>
+    <string name="unlock_to_record_body">Voice recording needs the tablet unlocked. Your idea will not be recorded until then.</string>
+    <string name="voice_notification_channel">Voice capture</string>
+    <string name="voice_notification_title">Recording a voice idea</string>
+</resources>
