@@ -31,3 +31,18 @@ object UnavailableSpeechToText : SpeechToTextProvider {
     override suspend fun transcribe(audioBytes: ByteArray): ProviderResult<String> =
         ProviderResult.Unavailable("on-device speech model is not installed")
 }
+
+object UnavailableHandwritingOcr : HandwritingOcrProvider {
+    override suspend fun recognize(inkBytes: ByteArray): ProviderResult<String> =
+        ProviderResult.Unavailable("on-device handwriting model is not installed")
+}
+
+object UnavailableEmbedding : EmbeddingProvider {
+    override suspend fun embed(text: String): ProviderResult<FloatArray> =
+        ProviderResult.Unavailable("on-device embedding model is not installed")
+}
+
+object OfflineSpeechToText : SpeechToTextProvider {
+    override suspend fun transcribe(audioBytes: ByteArray): ProviderResult<String> =
+        ProviderResult.Unavailable("offline: transcription queued until a model is available")
+}

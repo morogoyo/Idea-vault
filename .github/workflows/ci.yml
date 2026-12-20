@@ -44,6 +44,9 @@ jobs:
       - name: Secrets scan
         run: ./scripts/secrets-scan.sh
 
+      - name: Manifest and constraint checks
+        run: ./scripts/verify-manifest-constraints.sh
+
       - name: Public-repo hygiene
         run: |
           ./scripts/public-repo-hygiene.sh

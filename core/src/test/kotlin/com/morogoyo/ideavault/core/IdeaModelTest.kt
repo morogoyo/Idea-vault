@@ -16,6 +16,8 @@ class IdeaModelTest {
             ocrText = "written",
         )
         assertEquals("typed\nspoken\nwritten", idea.searchableText())
+        val titled = sampleIdea(typedText = "typed").copy(title = "Title")
+        assertEquals("Title\ntyped", titled.searchableText())
     }
 
     @Test
