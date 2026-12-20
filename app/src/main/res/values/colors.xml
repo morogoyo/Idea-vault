@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary">#3B4A8C</color>
+    <color name="surface">#F8F8FC</color>
+    <color name="ink_canvas">#FFFDF8</color>
+    <color name="scrim">#52000000</color>
+</resources>
