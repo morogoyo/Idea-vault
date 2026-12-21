@@ -8,7 +8,6 @@ import com.morogoyo.ideavault.core.backup.BackupLayout
 import com.morogoyo.ideavault.core.backup.BackupManifest
 import com.morogoyo.ideavault.core.backup.ManifestCodec
 import com.morogoyo.ideavault.core.storage.SqlEngine
-import java.nio.file.Files
 
 data class TargetSyncResult(
     val targetId: String,
@@ -207,17 +206,35 @@ class SyncEngine(
     }
 
     private suspend fun maybeSnapshot(adapter: CoreSyncAdapter, session: BackupSession) {
-        val pending = replica.syncStore.pendingChangesAfter(
-            replica.syncStore.state(adapter.targetId).lastPushedSequence,
-        ).size
-        val last = replica.syncStore.state(adapter.targetId).lastBackupEpochMs
-        val dueByCount = replica.syncStore.lastLocalSequence(replica.deviceId) % SnapshotRetention.CADENCE_CHANGES == 0L &&
-            replica.syncStore.lastLocalSequence(replica.deviceId) > 0
+        val state = replica.syncStore.state(adapter.targetId)
+        val pendingChanges = replica.syncStore.pendingChangesAfter(state.lastPushedSequence)
+        val pending = pendingChanges.size
+        val last = state.lastBackupEpochMs
+        val localSequence = replica.syncStore.lastLocalSequence(replica.deviceId)
+        val dueByCount = localSequence % SnapshotRetention.CADENCE_CHANGES == 0L && localSequence > 0
         val dueByDay = last == null || clock.nowEpochMs() - last >= 24L * 60L * 60L * 1000L
-        if (!dueByCount && !dueByDay && pending == 0 && last != null) return
+        val remoteSnapshots = adapter.listObjects("${com.morogoyo.ideavault.core.backup.BackupFormat.ROOT}/snapshots/")
+            .map { it.path }
+            .filter { ChangePaths.isSnapshot(it) }
+        val noSnapshot = remoteSnapshots.isEmpty()
+        val behindPrunedRange = localSequence > state.lastPushedSequence &&
+            pendingChanges.none { it.seq == state.lastPushedSequence + 1 }
+        if (!noSnapshot && !behindPrunedRange && !dueByCount && !dueByDay && pending == 0) return
+        if (noSnapshot || behindPrunedRange) {
+            uploadReferencedBlobs(adapter, session)
+        }
         val bytes = snapshotExporter.exportBytes()
         val path = BackupLayout.snapshotPath(replica.deviceId, clock.nowEpochMs())
         putEncrypted(adapter, session, path, bytes, encrypt = session.encryptionEnabled)
+    }
+
+    private suspend fun uploadReferencedBlobs(adapter: CoreSyncAdapter, session: BackupSession) {
+        replica.ideas.listIncludingDeleted().flatMap { idea ->
+            listOfNotNull(idea.audioBlob, idea.inkBlob, idea.inkPreviewBlob)
+        }.distinct().forEach { hash ->
+            val bytes = replica.blobs.get(hash) ?: return@forEach
+            putEncrypted(adapter, session, BackupLayout.blobPath(hash.sha256), bytes, encrypt = session.encryptionEnabled)
+        }
     }
 
     private suspend fun compactSnapshots(adapter: CoreSyncAdapter) {
@@ -283,26 +300,13 @@ interface SnapshotExporter {
 class JdbcSnapshotExporter(
     private val engine: SqlEngine,
 ) : SnapshotExporter {
-    override fun exportBytes(): ByteArray {
-        val temp = Files.createTempFile("idea-vault-snapshot", ".snapshot")
-        return try {
-            Files.deleteIfExists(temp)
-            engine.vacuumInto(temp.toAbsolutePath().toString())
-            Files.readAllBytes(temp)
-        } finally {
-            Files.deleteIfExists(temp)
-        }
-    }
+    override fun exportBytes(): ByteArray = JsonVaultSnapshot.export(engine)
 
     override fun importBytes(bytes: ByteArray) {
-        val temp = Files.createTempFile("idea-vault-restore", ".snapshot")
-        try {
-            Files.write(temp, bytes)
-            engine.close()
-            // Import is completed by RestoreEngine using a dedicated restore path.
-            Files.deleteIfExists(temp)
-        } finally {
-            Files.deleteIfExists(temp)
+        if (JsonVaultSnapshot.isJsonSnapshot(bytes)) {
+            JsonVaultSnapshot.import(bytes, engine)
+        } else {
+            error("restore snapshot format is not supported")
         }
     }
 }

@@ -152,6 +152,18 @@ class SqlSyncStore(
             listOf(deviceId.value),
         ).firstOrNull()?.long("last_sequence") ?: 0L
 
+    fun coveredSequences(): Map<String, Long> {
+        val covered = linkedMapOf<String, Long>()
+        engine.query("SELECT device_id, last_sequence FROM device_seq").forEach { row ->
+            covered[row.string("device_id")] = row.long("last_sequence")
+        }
+        engine.query("SELECT device_id, MAX(seq) AS last_sequence FROM applied_changes GROUP BY device_id").forEach { row ->
+            val device = row.string("device_id")
+            covered[device] = maxOf(covered[device] ?: 0L, row.long("last_sequence"))
+        }
+        return covered
+    }
+
     fun appendPending(record: ChangeRecord, contentHash: String, createdAtEpochMs: Long) {
         engine.execute(
             "INSERT INTO pending_changes (seq, payload, content_hash, created_at) VALUES (?, ?, ?, ?)",

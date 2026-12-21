@@ -64,11 +64,12 @@ class RestoreEngine(
             val snapshotRaw = adapter.getObject(snapshotObject)
                 ?: throw RestoreFailedException("latest snapshot is missing")
             val snapshotPlain = decrypt(session, snapshotObject, snapshotRaw)
-            val stagedChanges = stageChanges(adapter, session)
-            val stagedBlobs = stageBlobs(adapter, session, stagedChanges)
+            val coveredSequences = snapshotCoveredSequences(snapshotPlain)
+            val stagedChanges = stageChanges(adapter, session, coveredSequences)
+            val stagedBlobs = stageBlobs(adapter, session, stagedChanges, snapshotPlain)
             destination.engine.inTransaction {
                 importSnapshot(snapshotPlain)
-                applyStagedChanges(stagedChanges)
+                applyStagedChanges(stagedChanges, coveredSequences)
                 stagedBlobs.forEach { (hash, plain) ->
                     destination.blobs.put(plain)
                     destination.syncStore.markBlob(hash, pending = false, byteSize = plain.size)
@@ -136,9 +137,32 @@ class RestoreEngine(
             throw RestoreFailedException("object authentication failed", error)
         }
 
+    private fun snapshotCoveredSequences(bytes: ByteArray): Map<String, Long> {
+        if (JsonVaultSnapshot.isJsonSnapshot(bytes)) {
+            return JsonVaultSnapshot.coveredSequences(bytes)
+        }
+        val temp = Files.createTempFile("idea-vault-remote-snapshot-meta", ".db")
+        return try {
+            Files.write(temp, bytes)
+            val source = openSnapshotEngine(temp)
+            try {
+                runCatching { com.morogoyo.ideavault.core.storage.SqlSyncStore(source).coveredSequences() }
+                    .getOrDefault(emptyMap())
+            } finally {
+                source.close()
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
     private fun importSnapshot(bytes: ByteArray) {
         if (snapshotImporter != null) {
             snapshotImporter.invoke(bytes)
+            return
+        }
+        if (JsonVaultSnapshot.isJsonSnapshot(bytes)) {
+            JsonVaultSnapshot.import(bytes, destination.engine)
             return
         }
         val temp = Files.createTempFile("idea-vault-remote-snapshot", ".db")
@@ -157,13 +181,22 @@ class RestoreEngine(
         }
     }
 
-    private suspend fun stageChanges(adapter: CoreSyncAdapter, session: BackupSession): List<Pair<ChangeRecord, String>> {
+    private suspend fun stageChanges(
+        adapter: CoreSyncAdapter,
+        session: BackupSession,
+        coveredSequences: Map<String, Long>,
+    ): List<Pair<ChangeRecord, String>> {
         val refs = adapter.listObjects("${BackupFormat.ROOT}/changes/")
             .filter { ChangePaths.isChange(it.path) && !ChangePaths.isCollisionRename(it.path) }
             .distinctBy { it.path }
             .sortedWith(compareBy({ ChangePaths.parseDevice(it.path) }, { ChangePaths.parseSequence(it.path) ?: 0L }))
-        requireContiguousChanges(refs.map { it.path })
-        return refs.map { ref ->
+        val uncovered = refs.filter { ref ->
+            val device = ChangePaths.parseDevice(ref.path).orEmpty()
+            val sequence = ChangePaths.parseSequence(ref.path) ?: 0L
+            sequence > (coveredSequences[device] ?: 0L)
+        }
+        requireContiguousChanges(uncovered.map { it.path }, coveredSequences)
+        return uncovered.map { ref ->
             val raw = adapter.getObject(ref.path)
                 ?: throw RestoreFailedException("change object is missing: ${ref.path}")
             val plain = decrypt(session, ref.path, raw)
@@ -175,8 +208,9 @@ class RestoreEngine(
         adapter: CoreSyncAdapter,
         session: BackupSession,
         changes: List<Pair<ChangeRecord, String>>,
+        snapshotPlain: ByteArray,
     ): Map<String, ByteArray> {
-        val hashes = changes.flatMap { it.first.referencedBlobs() }.distinct()
+        val hashes = (changes.flatMap { it.first.referencedBlobs() } + snapshotReferencedBlobs(snapshotPlain)).distinct()
         val staged = linkedMapOf<String, ByteArray>()
         hashes.forEach { hash ->
             val path = BackupLayout.blobPath(hash)
@@ -190,7 +224,29 @@ class RestoreEngine(
         return staged
     }
 
-    private fun applyStagedChanges(changes: List<Pair<ChangeRecord, String>>) {
+    private fun snapshotReferencedBlobs(bytes: ByteArray): List<String> {
+        if (JsonVaultSnapshot.isJsonSnapshot(bytes)) {
+            return JsonVaultSnapshot.referencedBlobs(bytes)
+        }
+        val temp = Files.createTempFile("idea-vault-remote-snapshot-blobs", ".db")
+        return try {
+            Files.write(temp, bytes)
+            val source = openSnapshotEngine(temp)
+            try {
+                source.query("SELECT audio_blob, ink_blob, ink_preview_blob FROM ideas").flatMap { row ->
+                    listOf("audio_blob", "ink_blob", "ink_preview_blob").mapNotNull { column ->
+                        row[column]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                    }
+                }
+            } finally {
+                source.close()
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private fun applyStagedChanges(changes: List<Pair<ChangeRecord, String>>, coveredSequences: Map<String, Long>) {
         val merge = MergeEngine(
             ideas = destination.ideas,
             projects = destination.projects,
@@ -199,15 +255,18 @@ class RestoreEngine(
             clockMs = { System.currentTimeMillis() },
         )
         changes.forEach { (record, hash) ->
-            merge.apply(record, hash)
+            if (record.sequence > (coveredSequences[record.deviceId.value] ?: 0L)) {
+                merge.apply(record, hash)
+            }
         }
     }
 
-    private fun requireContiguousChanges(paths: List<String>) {
+    private fun requireContiguousChanges(paths: List<String>, coveredSequences: Map<String, Long>) {
         paths.groupBy { ChangePaths.parseDevice(it) }.forEach { (device, devicePaths) ->
+            val covered = coveredSequences[device.orEmpty()] ?: 0L
             val sequences = devicePaths.mapNotNull { ChangePaths.parseSequence(it) }.sorted()
             sequences.forEachIndexed { index, seq ->
-                val expected = (index + 1).toLong()
+                val expected = covered + index + 1
                 if (seq != expected) {
                     throw RestoreFailedException("change sequence gap for device $device: expected $expected but found $seq")
                 }

@@ -187,8 +187,90 @@ class ReviewFixRegressionTest {
         val dest = replica("tablet-b")
         JsonVaultSnapshot.import(bytes, dest.jdbc)
         assertEquals("snapshot-me", dest.replica.ideas.get(IdeaId("snap"))!!.typedText)
+        source.jdbc.execute(
+            "INSERT INTO attachments (id, idea_id, kind, blob_hash, mime_type, byte_size, wrapped_key, pending) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            listOf("att-1", "snap", "audio", "a".repeat(64), "audio/mp4", 3, byteArrayOf(1, 2, 3), 0),
+        )
+        val withBlob = JsonVaultSnapshot.export(source.jdbc)
+        val blobDest = replica("tablet-c")
+        JsonVaultSnapshot.import(withBlob, blobDest.jdbc)
+        val wrapped = blobDest.jdbc.query("SELECT wrapped_key FROM attachments WHERE id = ?", listOf("att-1")).single()["wrapped_key"]
+        assertTrue(wrapped is ByteArray)
+        assertTrue((wrapped as ByteArray).contentEquals(byteArrayOf(1, 2, 3)))
         source.close()
         dest.close()
+        blobDest.close()
+    }
+
+    @Test
+    fun b4LaterTargetRestoresFromSnapshotAfterPendingPrune() = runBlocking {
+        val source = replica("tablet-a")
+        val first = idea("n-1", "tablet-a", "before-prune")
+        source.replica.ideas.upsert(first)
+        source.engine.recordIdeaChange(first)
+        val targetA = CoreMemoryAdapter("target-a")
+        val material = BackupCrypto.createEncryptedMaterial("b4-pass", listOf(DeviceId("tablet-a")))
+        val session = BackupSession(material.manifest, material.dataKey, true)
+        source.engine.syncAll(listOf(targetA), session)
+        assertTrue(source.replica.syncStore.pendingChanges().isEmpty())
+
+        val second = idea("n-2", "tablet-a", "after-prune")
+        source.replica.ideas.upsert(second)
+        source.engine.recordIdeaChange(second)
+        val targetB = CoreMemoryAdapter("target-b")
+        source.engine.syncAll(listOf(targetA, targetB), session)
+
+        val changesOnB = targetB.paths().filter { ChangePaths.isChange(it) }
+        assertTrue(changesOnB.none { it.endsWith("1.change") })
+        assertTrue(targetB.paths().any { ChangePaths.isSnapshot(it) })
+
+        val dest = replica("tablet-b")
+        RestoreEngine(dest.replica, dest.snapshots, dest.openSnapshot).restore(
+            targetB,
+            RestoreSecret.Passphrase("b4-pass"),
+        )
+        assertEquals("before-prune", dest.replica.ideas.get(IdeaId("n-1"))!!.typedText)
+        assertEquals("after-prune", dest.replica.ideas.get(IdeaId("n-2"))!!.typedText)
+        source.close()
+        dest.close()
+        material.wipe()
+    }
+
+    @Test
+    fun b4GapAfterSnapshotCoveredSequenceFailsRestore() = runBlocking {
+        val source = replica("tablet-a")
+        val first = idea("g-1", "tablet-a", "covered")
+        source.replica.ideas.upsert(first)
+        source.engine.recordIdeaChange(first)
+        val adapter = CoreMemoryAdapter("b4-gap")
+        val material = BackupCrypto.createEncryptedMaterial("b4-gap-pass", listOf(DeviceId("tablet-a")))
+        val session = BackupSession(material.manifest, material.dataKey, true)
+        source.engine.syncTarget(adapter, session)
+        val coveredSnapshot = adapter.paths().first { ChangePaths.isSnapshot(it) }
+
+        val second = idea("g-2", "tablet-a", "gap-two")
+        source.replica.ideas.upsert(second)
+        source.engine.recordIdeaChange(second)
+        val third = idea("g-3", "tablet-a", "gap-three")
+        source.replica.ideas.upsert(third)
+        source.engine.recordIdeaChange(third)
+        source.engine.syncTarget(adapter, session)
+
+        adapter.paths().filter { ChangePaths.isSnapshot(it) && it != coveredSnapshot }.forEach { adapter.deleteObject(it) }
+        adapter.deleteObject(BackupLayout.changePath(DeviceId("tablet-a"), 2))
+
+        val dest = replica("tablet-b")
+        val failed = runCatching {
+            RestoreEngine(dest.replica, dest.snapshots, dest.openSnapshot).restore(
+                adapter,
+                RestoreSecret.Passphrase("b4-gap-pass"),
+            )
+        }.exceptionOrNull()
+        assertTrue(failed is RestoreFailedException)
+        assertTrue(failed!!.message!!.contains("expected 2"))
+        dest.close()
+        source.close()
+        material.wipe()
     }
 
     @Test
@@ -271,7 +353,16 @@ class ReviewFixRegressionTest {
         val adapter = CoreMemoryAdapter("m8")
         val material = BackupCrypto.createEncryptedMaterial("m8-pass", listOf(DeviceId("tablet-a")))
         source.engine.syncTarget(adapter, BackupSession(material.manifest, material.dataKey, true))
-        adapter.deleteObject(BackupLayout.changePath(DeviceId("tablet-a"), 1))
+        val coveredSnapshot = adapter.paths().first { ChangePaths.isSnapshot(it) }
+        val third = idea.copy(typedText = "gap-3", revision = 3, parentRevision = 2, updatedAtEpochMs = 4)
+        source.replica.ideas.upsert(third)
+        source.engine.recordIdeaChange(third)
+        val fourth = idea.copy(typedText = "gap-4", revision = 4, parentRevision = 3, updatedAtEpochMs = 5)
+        source.replica.ideas.upsert(fourth)
+        source.engine.recordIdeaChange(fourth)
+        source.engine.syncTarget(adapter, BackupSession(material.manifest, material.dataKey, true))
+        adapter.paths().filter { ChangePaths.isSnapshot(it) && it != coveredSnapshot }.forEach { adapter.deleteObject(it) }
+        adapter.deleteObject(BackupLayout.changePath(DeviceId("tablet-a"), 3))
         val dest = replica("tablet-b")
         val failed = runCatching {
             RestoreEngine(dest.replica, dest.snapshots, dest.openSnapshot).restore(
