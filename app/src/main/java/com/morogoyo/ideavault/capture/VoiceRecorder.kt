@@ -60,13 +60,22 @@ class VoiceRecorder(
         }
     }
 
-    fun stop(): ByteArray {
+    fun stop(): ByteArray = stopKeepingFile().first
+
+    /**
+     * Stops recording and returns plaintext bytes while leaving the temp file
+     * on disk until the caller encrypts and persists the draft.
+     */
+    fun stopKeepingFile(): Pair<ByteArray, java.io.File?> {
         val file = outputFile
         stopInternal(delete = false)
         val bytes = file?.takeIf { it.exists() }?.readBytes() ?: ByteArray(0)
-        file?.delete()
+        return bytes to file
+    }
+
+    fun deleteTempFile() {
+        outputFile?.delete()
         outputFile = null
-        return bytes
     }
 
     fun cancel() {

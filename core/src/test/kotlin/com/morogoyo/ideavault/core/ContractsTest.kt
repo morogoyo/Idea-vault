@@ -14,9 +14,9 @@ import org.junit.Test
 
 class ContractsTest {
     @Test
-    fun schemaVersionIsOneForSprint0() {
-        assertEquals(1, SchemaVersion.CURRENT)
-        assertEquals(1, InMemoryIdeaStore().schema().version)
+    fun schemaVersionIsTwoForSprint2() {
+        assertEquals(2, SchemaVersion.CURRENT)
+        assertEquals(2, InMemoryIdeaStore().schema().version)
     }
 
     @Test

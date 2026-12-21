@@ -10,7 +10,7 @@ import com.morogoyo.ideavault.core.Prompt
  * Schema version recorded by the local store (`PRAGMA user_version` on SQLite).
  */
 object SchemaVersion {
-    const val CURRENT: Int = 1
+    const val CURRENT: Int = 2
 }
 
 data class SchemaDescriptor(
@@ -43,6 +43,7 @@ interface ProjectStore {
     fun upsert(project: Project)
     fun get(id: ProjectId): Project?
     fun listActive(): List<Project>
+    fun listAll(): List<Project> = listActive()
 }
 
 interface PromptStore {

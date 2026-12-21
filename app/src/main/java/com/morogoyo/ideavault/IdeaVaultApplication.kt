@@ -3,7 +3,11 @@ package com.morogoyo.ideavault
 import android.app.Application
 import com.morogoyo.ideavault.capture.PlaintextAudioCleanup
 import com.morogoyo.ideavault.data.VaultSession
+import com.morogoyo.ideavault.widget.EncryptedWidgetContentLoader
+import com.morogoyo.ideavault.widget.EncryptedWidgetPromptHandler
+import com.morogoyo.ideavault.widget.WidgetContentBridge
 import com.morogoyo.ideavault.widget.WidgetLockRefresh
+import com.morogoyo.ideavault.widget.WidgetPromptActions
 import java.io.File
 
 class IdeaVaultApplication : Application() {
@@ -13,6 +17,8 @@ class IdeaVaultApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         session = VaultSession(this)
+        WidgetContentBridge.loader = EncryptedWidgetContentLoader()
+        WidgetPromptActions.handler = EncryptedWidgetPromptHandler()
         WidgetLockRefresh.register(this)
         // Snapshot crash leftovers before any Activity can start a new recording.
         session.snapshotStartupLeftovers()

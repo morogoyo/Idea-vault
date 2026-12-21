@@ -6,6 +6,9 @@ import com.morogoyo.ideavault.core.CaptureMode
 import com.morogoyo.ideavault.core.Draft
 import com.morogoyo.ideavault.core.Idea
 import com.morogoyo.ideavault.core.IdeaId
+import com.morogoyo.ideavault.core.Project
+import com.morogoyo.ideavault.core.ProjectId
+import com.morogoyo.ideavault.core.Prompt
 
 interface IdeaRepository {
     fun upsert(idea: Idea)
@@ -13,8 +16,40 @@ interface IdeaRepository {
     fun listRecent(limit: Int = 200): List<Idea>
     fun listIncludingDeleted(): List<Idea>
     fun search(query: String, limit: Int = 200): List<Idea>
+    fun listByProject(projectId: ProjectId?, limit: Int = 200): List<Idea>
     fun delete(id: IdeaId)
     fun purge(id: IdeaId)
+}
+
+interface ProjectRepository {
+    fun upsert(project: Project)
+    fun get(id: ProjectId): Project?
+    fun listActive(): List<Project>
+    fun listAll(): List<Project>
+}
+
+interface PromptRepository {
+    fun upsert(prompt: Prompt)
+    fun get(id: String): Prompt?
+    fun listAll(): List<Prompt>
+    fun listForIdea(ideaId: IdeaId): List<Prompt>
+}
+
+interface SuggestionDismissalRepository {
+    fun dismiss(ideaId: IdeaId, projectId: ProjectId)
+    fun isDismissed(ideaId: IdeaId, projectId: ProjectId): Boolean
+    fun dismissedFor(ideaId: IdeaId): Set<ProjectId>
+}
+
+interface SettingsRepository {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+}
+
+object VaultSettingsKeys {
+    const val PROMPTS_ENABLED: String = "prompts_enabled"
+    const val PROMPTS_SURFACED_DAY: String = "prompts_surfaced_day"
+    const val PROMPTS_SURFACED_COUNT: String = "prompts_surfaced_count"
 }
 
 interface DraftRepository {

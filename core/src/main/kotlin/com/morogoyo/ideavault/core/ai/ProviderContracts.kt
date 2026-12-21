@@ -21,6 +21,8 @@ data class ProjectSuggestion(
     val projectId: String,
     val label: String,
     val confidence: Double,
+    val ideaId: String = "",
+    val reason: String = "",
 )
 
 fun interface ProjectSuggestionProvider {

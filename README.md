@@ -2,7 +2,7 @@
 
 Idea Vault V1 is a custom-built, tablet-first Android app for capturing ideas with as little friction as possible. It lives on the tablet home screen as a resizable widget, so you can capture a thought by voice, stylus or typing in a single tap, with no required title, folder or tag.
 
-> **Status: Sprint 1 (local-first store and zero-friction capture).** Locked defaults D1–D9 remain architecture constraints. Sprint 1 adds the encrypted SQLCipher store, Keystore-wrapped keys, FTS5 search, three offline capture modes, provider fallbacks, and the tablet list/detail library. Widget polish, prompts, backup adapters, OCR and semantic search land in later sprints.
+> **Status: Sprint 2 (resizable widget, project awareness, soft prompts).** Locked defaults D1–D9 remain architecture constraints. Sprint 2 adds Glance quarter/half/full layouts, encrypted-store widget content, project management with soft suggestions, and deferred follow-up prompts. Backup adapters, OCR and semantic search land in later sprints.
 
 Repository: [`morogoyo/Idea-vault`](https://github.com/morogoyo/Idea-vault).
 
