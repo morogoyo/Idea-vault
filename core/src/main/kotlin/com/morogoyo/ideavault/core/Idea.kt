@@ -12,16 +12,29 @@ enum class IdeaStatus {
     TRASHED,
 }
 
+enum class TranscriptStatus {
+    NONE,
+    QUEUED,
+    RUNNING,
+    READY,
+    UNAVAILABLE,
+    FAILED,
+    NO_SPEECH,
+}
+
 data class Idea(
     val id: IdeaId,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
     val mode: CaptureMode,
+    val title: String = "",
     val typedText: String = "",
     val transcript: String = "",
     val ocrText: String = "",
+    val transcriptStatus: TranscriptStatus = TranscriptStatus.NONE,
     val audioBlob: BlobHash? = null,
     val inkBlob: BlobHash? = null,
+    val inkPreviewBlob: BlobHash? = null,
     val projectId: ProjectId? = null,
     val priority: Int? = null,
     val status: IdeaStatus = IdeaStatus.ACTIVE,
@@ -38,13 +51,28 @@ data class Idea(
     }
 
     fun searchableText(): String =
-        listOf(typedText, transcript, ocrText)
+        listOf(title, typedText, transcript, ocrText)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(separator = "\n")
 
+    fun snippet(): String {
+        val text = searchableText().lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+        return when {
+            text.isNotBlank() -> text
+            mode == CaptureMode.STYLUS -> "Handwritten note"
+            mode == CaptureMode.VOICE -> "Voice idea"
+            else -> "Idea"
+        }
+    }
+
     fun isEmptyCapture(): Boolean =
-        typedText.isBlank() && transcript.isBlank() && ocrText.isBlank() && audioBlob == null && inkBlob == null
+        title.isBlank() &&
+            typedText.isBlank() &&
+            transcript.isBlank() &&
+            ocrText.isBlank() &&
+            audioBlob == null &&
+            inkBlob == null
 }
 
 data class IdeaRevision(

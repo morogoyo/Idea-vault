@@ -2,7 +2,7 @@
 
 Idea Vault V1 is a custom-built, tablet-first Android app for capturing ideas with as little friction as possible. It lives on the tablet home screen as a resizable widget, so you can capture a thought by voice, stylus or typing in a single tap, with no required title, folder or tag.
 
-> **Status: Sprint 0 (foundation, spikes and design spec).** Locked defaults D1–D9 are implemented as architecture constraints in this repository. Sprint 0 lands the Gradle module layout, pure-Kotlin `:core`, Glance widget spike, capture/ink/voice spike, CI, and contract skeletons. Encrypted storage, backup adapters and full library UI land in later sprints.
+> **Status: Sprint 1 (local-first store and zero-friction capture).** Locked defaults D1–D9 remain architecture constraints. Sprint 1 adds the encrypted SQLCipher store, Keystore-wrapped keys, FTS5 search, three offline capture modes, provider fallbacks, and the tablet list/detail library. Widget polish, prompts, backup adapters, OCR and semantic search land in later sprints.
 
 Repository: [`morogoyo/Idea-vault`](https://github.com/morogoyo/Idea-vault).
 
@@ -66,7 +66,7 @@ Idea Vault is a **standalone** project in `morogoyo/Idea-vault`. It has no runti
 | Area | Decision |
 |---|---|
 | Widget and capture (ADR-IV-02) | Glance with `SizeMode.Responsive`; each widget button launches a lightweight capture Activity with a translucent theme through a `PendingIntent`. No `SYSTEM_ALERT_WINDOW`. Recording starts only in the foreground capture Activity, never from background work. Target: widget tap to input-ready screen p90 < 1 s cold and warm for text and stylus; voice p90 < 1.5 s cold. No AI model load before the first input frame. |
-| Local storage (ADR-IV-03) | SQLCipher-encrypted SQLite; encrypted files for audio and ink; FTS5 full-text search. Sprint 0 defines the contracts; the encrypted store lands in Sprint 1. |
+| Local storage (ADR-IV-03) | SQLCipher-encrypted SQLite; encrypted files for audio and ink; FTS5 full-text search; `PRAGMA user_version` migrations with a pre-migration `VACUUM INTO` snapshot. |
 | Backup and sync (ADR-IV-04) | Cloud targets act as backup and multi-device sync stores using an append-only per-device change log, periodic snapshots and content-addressed blobs. The live database is never synced. |
 | Conflicts (ADR-IV-05) | Concurrent edits are both kept; the losing version becomes a conflict copy shown in a "Conflicts" view. Ordering is clock-independent (higher revision wins, ties broken by device ID). Deletes use tombstones. |
 | AI (ADR-IV-06) | On-device first behind `SpeechToTextProvider`, `HandwritingOcrProvider`, `EmbeddingProvider` and `ProjectSuggestionProvider`, each with an optional cloud implementation (user-supplied key in Keystore, per-capability consent, off by default) and an offline fallback. |
@@ -135,6 +135,7 @@ Rollback: revert the feature merge on `dev`/`uat` through a revert PR. On the de
 ./gradlew assembleDebug
 ./gradlew lintDebug
 ./gradlew hygieneCheck
+./scripts/verify-manifest-constraints.sh
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.

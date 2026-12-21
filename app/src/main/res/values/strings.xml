@@ -6,6 +6,6 @@
     <string name="capture_voice_title">Voice idea</string>
     <string name="unlock_to_record">Unlock to record a voice idea</string>
     <string name="unlock_to_record_body">Voice recording needs the tablet unlocked. Your idea will not be recorded until then.</string>
-    <string name="voice_notification_channel">Voice capture</string>
-    <string name="voice_notification_title">Recording a voice idea</string>
+    <string name="mic_denied">Microphone access is off. Voice capture needs it.</string>
+    <string name="search_ideas">Search ideas</string>
 </resources>
