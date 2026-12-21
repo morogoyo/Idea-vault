@@ -14,6 +14,8 @@ kotlin {
 dependencies {
     api(project(":core"))
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.okhttp)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.sqlite.jdbc)
 }

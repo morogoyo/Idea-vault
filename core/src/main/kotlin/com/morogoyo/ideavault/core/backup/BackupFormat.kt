@@ -27,6 +27,8 @@ data class BackupManifest(
     val formatVersion: Int = BackupFormat.VERSION,
     val encryptionEnabled: Boolean,
     val argon2id: Argon2idParams?,
+    val recoveryArgon2id: Argon2idParams? = null,
+    val passphraseWrappedDataKeyBase64: String? = null,
     val recoveryWrappedDataKeyBase64: String?,
     val devices: List<DeviceId>,
     val authenticationTagBase64: String?,
@@ -35,11 +37,12 @@ data class BackupManifest(
         require(formatVersion >= 1) { "formatVersion must be >= 1" }
         if (encryptionEnabled) {
             require(argon2id != null) { "encrypted manifests require Argon2id parameters" }
+            require(recoveryArgon2id != null) { "encrypted manifests require recovery Argon2id parameters" }
+            require(!passphraseWrappedDataKeyBase64.isNullOrBlank()) {
+                "encrypted manifests require a passphrase-wrapped data key"
+            }
             require(!recoveryWrappedDataKeyBase64.isNullOrBlank()) {
                 "encrypted manifests require a recovery-wrapped data key"
-            }
-            require(!authenticationTagBase64.isNullOrBlank()) {
-                "encrypted manifests must be authenticated"
             }
         }
     }

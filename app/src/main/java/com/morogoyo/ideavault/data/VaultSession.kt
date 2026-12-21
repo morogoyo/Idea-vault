@@ -135,6 +135,13 @@ class VaultSession(
 
     suspend fun afterCapture(idea: Idea) {
         AfterCaptureUseCase(prompts()).onSaved(idea)
+        recordIdeaChange(idea)
+    }
+
+    suspend fun recordIdeaChange(idea: Idea) {
+        val db = ensureOpen()
+        com.morogoyo.ideavault.sync.SyncCoordinator(appContext, db).recordIdea(idea)
+        com.morogoyo.ideavault.sync.SyncWorker.enqueue(appContext)
     }
 
     fun appScope(): CoroutineScope = scope

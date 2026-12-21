@@ -6,6 +6,7 @@ import com.morogoyo.ideavault.data.VaultSession
 import com.morogoyo.ideavault.widget.EncryptedWidgetContentLoader
 import com.morogoyo.ideavault.widget.EncryptedWidgetPromptHandler
 import com.morogoyo.ideavault.widget.WidgetContentBridge
+import com.morogoyo.ideavault.sync.SyncWorker
 import com.morogoyo.ideavault.widget.WidgetLockRefresh
 import com.morogoyo.ideavault.widget.WidgetPromptActions
 import java.io.File
@@ -30,5 +31,6 @@ class IdeaVaultApplication : Application() {
         }
         // Store opens lazily after the first frame; no AI models are loaded here (A5).
         session.openInBackground()
+        SyncWorker.enqueue(this)
     }
 }

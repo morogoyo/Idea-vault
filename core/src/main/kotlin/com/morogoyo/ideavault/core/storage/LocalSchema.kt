@@ -137,7 +137,87 @@ object LocalSchema {
         engine.setUserVersion(1)
     }
 
-    fun defaultMigrations(): List<Migration> = listOf(v1ToV2)
+    val v3Statements: List<String> = listOf(
+        """
+        CREATE TABLE IF NOT EXISTS sync_targets (
+          id TEXT PRIMARY KEY NOT NULL,
+          kind TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          endpoint TEXT NOT NULL DEFAULT '',
+          region TEXT NOT NULL DEFAULT '',
+          bucket TEXT NOT NULL DEFAULT '',
+          prefix TEXT NOT NULL DEFAULT '',
+          path_style INTEGER NOT NULL DEFAULT 1,
+          cert_fingerprint TEXT,
+          created_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS sync_state (
+          target_id TEXT PRIMARY KEY NOT NULL,
+          last_pulled_sequence INTEGER NOT NULL DEFAULT 0,
+          last_pushed_sequence INTEGER NOT NULL DEFAULT 0,
+          last_backup_epoch_ms INTEGER,
+          last_error TEXT,
+          cursor_json TEXT NOT NULL DEFAULT '{}'
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS device_seq (
+          device_id TEXT PRIMARY KEY NOT NULL,
+          last_sequence INTEGER NOT NULL DEFAULT 0
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS pending_changes (
+          seq INTEGER PRIMARY KEY NOT NULL,
+          payload TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS applied_changes (
+          device_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          content_hash TEXT NOT NULL,
+          PRIMARY KEY (device_id, seq)
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS conflict_copies (
+          id TEXT PRIMARY KEY NOT NULL,
+          idea_id TEXT NOT NULL,
+          winning_revision INTEGER NOT NULL,
+          losing_revision INTEGER NOT NULL,
+          losing_device_id TEXT NOT NULL,
+          losing_payload TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          resolved INTEGER NOT NULL DEFAULT 0
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS blob_refs (
+          sha256 TEXT PRIMARY KEY NOT NULL,
+          pending INTEGER NOT NULL DEFAULT 0,
+          byte_size INTEGER NOT NULL DEFAULT 0
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS conflict_copies_idea_id ON conflict_copies(idea_id)",
+        "CREATE INDEX IF NOT EXISTS pending_changes_created ON pending_changes(created_at)",
+        """
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('backup_encryption_enabled', 'true')
+        """.trimIndent(),
+    )
+
+    val v2ToV3: Migration = Migration(
+        from = 2,
+        to = 3,
+        statements = v3Statements,
+    )
+
+    fun defaultMigrations(): List<Migration> = listOf(v1ToV2, v2ToV3)
 }
 
 data class Migration(

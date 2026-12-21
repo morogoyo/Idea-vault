@@ -14,9 +14,9 @@ import org.junit.Test
 
 class ContractsTest {
     @Test
-    fun schemaVersionIsTwoForSprint2() {
-        assertEquals(2, SchemaVersion.CURRENT)
-        assertEquals(2, InMemoryIdeaStore().schema().version)
+    fun schemaVersionIsThreeForSprint3A() {
+        assertEquals(3, SchemaVersion.CURRENT)
+        assertEquals(3, InMemoryIdeaStore().schema().version)
     }
 
     @Test
@@ -44,6 +44,13 @@ class ContractsTest {
                 parallelism = 1,
                 saltBase64 = "c2FsdA==",
             ),
+            recoveryArgon2id = Argon2idParams(
+                memoryKib = 64 * 1024,
+                iterations = 3,
+                parallelism = 1,
+                saltBase64 = "c2FsdA==",
+            ),
+            passphraseWrappedDataKeyBase64 = "cGFzcw==",
             recoveryWrappedDataKeyBase64 = "d3JhcHBlZA==",
             devices = listOf(DeviceId("tablet-a")),
             authenticationTagBase64 = "dGFn",

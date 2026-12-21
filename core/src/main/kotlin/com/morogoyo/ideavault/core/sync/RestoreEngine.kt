@@ -1,0 +1,227 @@
+package com.morogoyo.ideavault.core.sync
+
+import com.morogoyo.ideavault.core.backup.BackupCrypto
+import com.morogoyo.ideavault.core.backup.BackupCryptoException
+import com.morogoyo.ideavault.core.backup.BackupFormat
+import com.morogoyo.ideavault.core.backup.BackupLayout
+import com.morogoyo.ideavault.core.backup.ManifestCodec
+import com.morogoyo.ideavault.core.storage.LocalSchema
+import com.morogoyo.ideavault.core.storage.SchemaMigrator
+import com.morogoyo.ideavault.core.storage.SchemaVersion
+import com.morogoyo.ideavault.core.storage.SqlEngine
+import java.nio.file.Files
+
+sealed class RestoreSecret {
+    data class Passphrase(val value: String) : RestoreSecret()
+    data class Recovery(val value: String) : RestoreSecret()
+    data object Unencrypted : RestoreSecret()
+}
+
+data class RestoreReport(
+    val ideaCount: Int,
+    val projectCount: Int,
+    val promptCount: Int,
+    val blobCount: Int,
+)
+
+class RestoreFailedException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/**
+ * Fresh-install restore. Failures refuse the restore and leave the destination
+ * replica untouched.
+ */
+class RestoreEngine(
+    private val destination: VaultReplica,
+    private val destinationSnapshots: com.morogoyo.ideavault.core.storage.SnapshotStore,
+    private val openSnapshotEngine: (java.nio.file.Path) -> SqlEngine,
+    private val snapshotImporter: ((ByteArray) -> Unit)? = null,
+) {
+    suspend fun restore(adapter: CoreSyncAdapter, secret: RestoreSecret): RestoreReport {
+        val beforeIdeas = destination.ideas.listIncludingDeleted()
+        val snapshotPath = destinationSnapshots.vacuumIntoSnapshot()
+        try {
+            adapter.connect()
+            val manifestBytes = adapter.getObject(BackupLayout.manifestPath())
+                ?: throw RestoreFailedException("backup manifest is missing")
+            val manifest = try {
+                ManifestCodec.decode(manifestBytes)
+            } catch (error: Exception) {
+                throw RestoreFailedException("manifest authentication failed", error)
+            }
+            if (manifest.formatVersion > BackupFormat.VERSION) {
+                throw RestoreFailedException("backup format is newer than this app")
+            }
+            val dataKey = unlock(manifest, secret)
+            try {
+                BackupCrypto.verifyManifest(manifest, dataKey)
+            } catch (error: BackupCryptoException) {
+                throw RestoreFailedException("manifest authentication failed", error)
+            }
+            val session = BackupSession(manifest, dataKey, manifest.encryptionEnabled)
+            val snapshotObject = latestSnapshot(adapter)
+                ?: throw RestoreFailedException("backup has no snapshot")
+            val snapshotRaw = adapter.getObject(snapshotObject)
+                ?: throw RestoreFailedException("latest snapshot is missing")
+            val snapshotPlain = decrypt(session, snapshotObject, snapshotRaw)
+            importSnapshot(snapshotPlain)
+            replayChanges(adapter, session)
+            fetchBlobs(adapter, session)
+            destinationSnapshots.deleteSnapshot(snapshotPath)
+            dataKey?.fill(0)
+            return RestoreReport(
+                ideaCount = destination.ideas.listIncludingDeleted().size,
+                projectCount = destination.projects.listAll().size,
+                promptCount = destination.prompts.listAll().size,
+                blobCount = destination.ideas.listIncludingDeleted().flatMap { idea ->
+                    listOfNotNull(idea.audioBlob, idea.inkBlob, idea.inkPreviewBlob)
+                }.distinct().count { destination.blobs.contains(it) },
+            )
+        } catch (error: Exception) {
+            destinationSnapshots.restore(snapshotPath)
+            destinationSnapshots.deleteSnapshot(snapshotPath)
+            val after = destination.ideas.listIncludingDeleted()
+            if (after.map { it.id to it.typedText } != beforeIdeas.map { it.id to it.typedText } &&
+                beforeIdeas.isNotEmpty()
+            ) {
+                throw RestoreFailedException("restore failed and local state was rolled back", error)
+            }
+            throw if (error is RestoreFailedException) error else RestoreFailedException(
+                error.message ?: "restore failed",
+                error,
+            )
+        }
+    }
+
+    private fun unlock(manifest: com.morogoyo.ideavault.core.backup.BackupManifest, secret: RestoreSecret): ByteArray? {
+        if (!manifest.encryptionEnabled) return null
+        return try {
+            when (secret) {
+                is RestoreSecret.Passphrase -> BackupCrypto.unlockWithPassphrase(manifest, secret.value)
+                is RestoreSecret.Recovery -> BackupCrypto.unlockWithRecovery(manifest, secret.value)
+                RestoreSecret.Unencrypted -> throw RestoreFailedException("encrypted backup requires a passphrase or recovery key")
+            }
+        } catch (error: BackupCryptoException) {
+            throw RestoreFailedException(error.message ?: "wrong secret", error)
+        }
+    }
+
+    private suspend fun latestSnapshot(adapter: CoreSyncAdapter): String? =
+        adapter.listObjects("${BackupFormat.ROOT}/snapshots/")
+            .map { it.path }
+            .filter { ChangePaths.isSnapshot(it) }
+            .maxOrNull()
+
+    private fun decrypt(session: BackupSession, path: String, raw: ByteArray): ByteArray =
+        try {
+            if (session.encryptionEnabled) {
+                BackupCrypto.decryptObject(session.dataKey!!, path, raw)
+            } else {
+                raw
+            }
+        } catch (error: Exception) {
+            throw RestoreFailedException("object authentication failed", error)
+        }
+
+    private fun importSnapshot(bytes: ByteArray) {
+        if (snapshotImporter != null) {
+            snapshotImporter.invoke(bytes)
+            return
+        }
+        val temp = Files.createTempFile("idea-vault-remote-snapshot", ".db")
+        try {
+            Files.write(temp, bytes)
+            val source = openSnapshotEngine(temp)
+            try {
+                copyReplica(source, destination.engine)
+            } finally {
+                source.close()
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private suspend fun replayChanges(adapter: CoreSyncAdapter, session: BackupSession) {
+        val merge = MergeEngine(
+            ideas = destination.ideas,
+            projects = destination.projects,
+            prompts = destination.prompts,
+            syncStore = destination.syncStore,
+            clockMs = { System.currentTimeMillis() },
+        )
+        adapter.listObjects("${BackupFormat.ROOT}/changes/")
+            .filter { ChangePaths.isChange(it.path) }
+            .sortedWith(compareBy({ ChangePaths.parseDevice(it.path) }, { ChangePaths.parseSequence(it.path) ?: 0L }))
+            .forEach { ref ->
+                val raw = adapter.getObject(ref.path) ?: return@forEach
+                val plain = decrypt(session, ref.path, raw)
+                val record = ChangeCodec.decode(plain)
+                record.referencedBlobs().forEach { hash ->
+                    fetchOneBlob(adapter, session, hash)
+                }
+                merge.apply(record, BackupCrypto.sha256Hex(plain))
+            }
+    }
+
+    private suspend fun fetchBlobs(adapter: CoreSyncAdapter, session: BackupSession) {
+        destination.ideas.listIncludingDeleted().forEach { idea ->
+            listOfNotNull(idea.audioBlob, idea.inkBlob, idea.inkPreviewBlob).forEach { hash ->
+                fetchOneBlob(adapter, session, hash.sha256)
+            }
+        }
+    }
+
+    private suspend fun fetchOneBlob(adapter: CoreSyncAdapter, session: BackupSession, hash: String) {
+        val blobHash = com.morogoyo.ideavault.core.BlobHash(hash)
+        if (destination.blobs.contains(blobHash)) return
+        val path = BackupLayout.blobPath(hash)
+        val raw = adapter.getObject(path) ?: run {
+            destination.syncStore.markBlob(hash, pending = true, byteSize = 0)
+            return
+        }
+        val plain = decrypt(session, path, raw)
+        destination.blobs.put(plain)
+        destination.syncStore.markBlob(hash, pending = false, byteSize = plain.size)
+    }
+}
+
+fun copyReplica(source: SqlEngine, destination: SqlEngine) {
+    if (destination.userVersion() == 0) {
+        LocalSchema.applyV1(destination)
+    }
+    SchemaMigrator(
+        engine = destination,
+        snapshots = NoOpSnapshotStore,
+    ).migrateTo(SchemaVersion.CURRENT)
+    listOf("ideas", "projects", "prompts", "settings", "suggestion_dismissals", "attachments").forEach { table ->
+        destination.execute("DELETE FROM $table")
+        source.query("SELECT * FROM $table").forEach { row ->
+            val columns = row.keys.toList()
+            val placeholders = columns.joinToString(",") { "?" }
+            destination.execute(
+                "INSERT INTO $table (${columns.joinToString(",")}) VALUES ($placeholders)",
+                columns.map { row[it] },
+            )
+        }
+    }
+    destination.execute("DELETE FROM ideas_fts")
+    destination.query("SELECT id, title, typed_text, transcript, ocr_text, deleted FROM ideas").forEach { row ->
+        val deleted = when (val value = row["deleted"]) {
+            is Number -> value.toInt() != 0
+            is String -> value != "0"
+            else -> false
+        }
+        if (!deleted) {
+            destination.execute(
+                "INSERT INTO ideas_fts (idea_id, title, body, transcript, ocr) VALUES (?, ?, ?, ?, ?)",
+                listOf(row["id"], row["title"], row["typed_text"], row["transcript"], row["ocr_text"]),
+            )
+        }
+    }
+}
+
+object NoOpSnapshotStore : com.morogoyo.ideavault.core.storage.SnapshotStore {
+    override fun vacuumIntoSnapshot(): String = "noop"
+    override fun restore(snapshotPath: String) = Unit
+    override fun deleteSnapshot(snapshotPath: String) = Unit
+}

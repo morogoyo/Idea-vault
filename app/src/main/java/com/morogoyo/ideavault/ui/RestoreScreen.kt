@@ -1,0 +1,129 @@
+package com.morogoyo.ideavault.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier as ComposeModifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.morogoyo.ideavault.core.storage.StoredSyncTarget
+import com.morogoyo.ideavault.core.sync.RestoreFailedException
+import com.morogoyo.ideavault.core.sync.RestoreSecret
+import com.morogoyo.ideavault.data.VaultSession
+import com.morogoyo.ideavault.sync.HttpsPolicy
+import com.morogoyo.ideavault.sync.SyncCoordinator
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@Composable
+fun RestoreScreen(
+    session: VaultSession,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var kind by remember { mutableStateOf("S3_COMPATIBLE") }
+    var endpoint by remember { mutableStateOf("https://") }
+    var region by remember { mutableStateOf("us-east-1") }
+    var bucket by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var fingerprint by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf("") }
+    var useRecovery by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = ComposeModifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+    ) {
+        Text("Restore from a backup", style = MaterialTheme.typography.headlineSmall)
+        TextButton(onClick = onBack, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) { Text("Back") }
+        Spacer(ComposeModifier.height(12.dp))
+        TextButton(onClick = { kind = "S3_COMPATIBLE" }) { Text(if (kind == "S3_COMPATIBLE") "S3 selected" else "Use S3") }
+        TextButton(onClick = { kind = "WEBDAV" }) { Text(if (kind == "WEBDAV") "WebDAV selected" else "Use WebDAV") }
+        OutlinedTextField(endpoint, { endpoint = it }, label = { Text("HTTPS endpoint") }, modifier = ComposeModifier.fillMaxWidth())
+        if (kind == "S3_COMPATIBLE") {
+            OutlinedTextField(region, { region = it }, label = { Text("Region") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(bucket, { bucket = it }, label = { Text("Bucket") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(user, { user = it }, label = { Text("Access key") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(secret, { secret = it }, label = { Text("Secret key") }, modifier = ComposeModifier.fillMaxWidth())
+        } else {
+            OutlinedTextField(user, { user = it }, label = { Text("Username") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(secret, { secret = it }, label = { Text("Password") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(fingerprint, { fingerprint = it }, label = { Text("SHA-256 certificate fingerprint") }, modifier = ComposeModifier.fillMaxWidth())
+        }
+        TextButton(onClick = { useRecovery = !useRecovery }) {
+            Text(if (useRecovery) "Use passphrase instead" else "Use recovery key instead")
+        }
+        if (useRecovery) {
+            OutlinedTextField(recovery, { recovery = it }, label = { Text("Recovery key") }, modifier = ComposeModifier.fillMaxWidth())
+        } else {
+            OutlinedTextField(passphrase, { passphrase = it }, label = { Text("Backup passphrase") }, modifier = ComposeModifier.fillMaxWidth())
+        }
+        Spacer(ComposeModifier.height(12.dp))
+        Button(
+            onClick = {
+                scope.launch {
+                    if (!HttpsPolicy.isHttps(endpoint)) {
+                        message = "Idea Vault only connects over HTTPS."
+                        return@launch
+                    }
+                    val db = session.ensureOpen()
+                    val coordinator = SyncCoordinator(context, db)
+                    val target = StoredSyncTarget(
+                        id = UUID.randomUUID().toString(),
+                        kind = kind,
+                        displayName = kind,
+                        enabled = true,
+                        endpoint = endpoint,
+                        region = region,
+                        bucket = bucket,
+                        prefix = "",
+                        pathStyle = true,
+                        certFingerprint = fingerprint.ifBlank { null },
+                        createdAtEpochMs = System.currentTimeMillis(),
+                    )
+                    coordinator.saveTarget(target, "$user\n$secret")
+                    val restoreSecret = if (useRecovery) RestoreSecret.Recovery(recovery) else RestoreSecret.Passphrase(passphrase)
+                    message = try {
+                        coordinator.restore(target, restoreSecret)
+                        "Restore finished"
+                    } catch (error: RestoreFailedException) {
+                        when {
+                            error.message?.contains("newer") == true ->
+                                "This backup was made by a newer version of Idea Vault. Update the app to restore it."
+                            error.message?.contains("authentication") == true ->
+                                "This backup failed its integrity check and was not restored."
+                            else -> "That passphrase or recovery key didn't work. Nothing was changed."
+                        }
+                    } catch (_: Exception) {
+                        "Restore failed. Nothing was changed."
+                    }
+                }
+            },
+            modifier = ComposeModifier.sizeIn(minHeight = 48.dp),
+        ) { Text("Restore") }
+        message?.let { Text(it) }
+    }
+}

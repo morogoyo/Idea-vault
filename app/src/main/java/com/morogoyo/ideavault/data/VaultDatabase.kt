@@ -10,6 +10,7 @@ import com.morogoyo.ideavault.core.storage.SqlProjectStore
 import com.morogoyo.ideavault.core.storage.SqlPromptStore
 import com.morogoyo.ideavault.core.storage.SqlSettingsStore
 import com.morogoyo.ideavault.core.storage.SqlSuggestionDismissalStore
+import com.morogoyo.ideavault.core.storage.SqlSyncStore
 import com.morogoyo.ideavault.core.storage.SqlVaultStore
 import java.io.File
 import java.util.UUID
@@ -21,6 +22,7 @@ class VaultDatabase private constructor(
     val dismissals: SqlSuggestionDismissalStore,
     val settings: SqlSettingsStore,
     val blobs: EncryptedFileBlobStore,
+    val syncStore: SqlSyncStore,
     val deviceId: DeviceId,
     val engine: SqlCipherEngine,
 ) {
@@ -52,6 +54,7 @@ class VaultDatabase private constructor(
                 dismissals = SqlSuggestionDismissalStore(engine),
                 settings = SqlSettingsStore(engine),
                 blobs = blobs,
+                syncStore = SqlSyncStore(engine),
                 deviceId = DeviceId(stableDeviceId(context)),
                 engine = engine,
             )

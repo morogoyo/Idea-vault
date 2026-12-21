@@ -1,0 +1,162 @@
+package com.morogoyo.ideavault.sync
+
+import com.morogoyo.ideavault.core.sync.HealthStatus
+import com.morogoyo.ideavault.core.sync.PutObjectResult
+import com.morogoyo.ideavault.core.sync.RemoteObjectRef
+import com.morogoyo.ideavault.core.sync.SyncObjectGuard
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+data class S3Config(
+    val endpoint: String,
+    val region: String,
+    val bucket: String,
+    val prefix: String = "",
+    val accessKey: String,
+    val secretKey: String,
+    val pathStyle: Boolean = true,
+    val allowLoopbackHttpForTests: Boolean = false,
+)
+
+class S3SyncAdapter(
+    override val targetId: String,
+    private val config: S3Config,
+    private val transport: HttpTransport = UrlConnectionTransport(config.allowLoopbackHttpForTests),
+) : SyncAdapter {
+    private var connected = false
+
+    init {
+        HttpsPolicy.requireHttps(config.endpoint, config.allowLoopbackHttpForTests)
+    }
+
+    override suspend fun connect() {
+        connected = true
+        healthCheck()
+    }
+
+    override suspend fun listChanges(sinceSequence: Long?): List<RemoteObjectRef> =
+        listObjects(objectPrefix() + "changes/").filter { ref ->
+            sinceSequence == null || (ref.sequence ?: 0L) > sinceSequence
+        }
+
+    override suspend fun listObjects(prefix: String): List<RemoteObjectRef> {
+        check(connected) { "adapter is not connected" }
+        val query = "list-type=2&prefix=${encode(prefix)}"
+        val response = signed("GET", query = query, body = ByteArray(0))
+        if (response.status == 404) return emptyList()
+        require(response.status in 200..299) { "S3 list failed with HTTP ${response.status}" }
+        val xml = response.body.toString(Charsets.UTF_8)
+        val keys = Regex("<Key>([^<]+)</Key>").findAll(xml).map { it.groupValues[1] }.toList()
+        return keys.map { key ->
+            RemoteObjectRef(
+                path = key,
+                contentHash = "",
+                sequence = key.substringAfterLast('/').substringBefore(".change").toLongOrNull(),
+            )
+        }
+    }
+
+    override suspend fun putObject(path: String, bytes: ByteArray, contentHash: String): PutObjectResult {
+        check(connected) { "adapter is not connected" }
+        SyncObjectGuard.requireAllowed(path)
+        val existing = headObject(path)
+        if (existing != null) {
+            val current = getObject(path)
+            val currentHash = current?.let { sha256(it) }
+            return if (currentHash == contentHash || existing.contentHash == contentHash) {
+                PutObjectResult.ALREADY_PRESENT_SAME_HASH
+            } else {
+                val renamed = "$path.$contentHash"
+                putNew(renamed, bytes)
+                PutObjectResult.COLLISION_RENAMED
+            }
+        }
+        putNew(path, bytes)
+        return PutObjectResult.WRITTEN
+    }
+
+    override suspend fun getObject(path: String): ByteArray? {
+        SyncObjectGuard.requireAllowed(path)
+        val response = signed("GET", key = path, body = ByteArray(0))
+        return when (response.status) {
+            404 -> null
+            in 200..299 -> response.body
+            else -> error("S3 get failed with HTTP ${response.status}")
+        }
+    }
+
+    override suspend fun headObject(path: String): RemoteObjectRef? {
+        val response = signed("HEAD", key = path, body = ByteArray(0))
+        return if (response.status in 200..299) {
+            RemoteObjectRef(path, response.headers.entries.firstOrNull { it.key.equals("ETag", true) }?.value.orEmpty(), null)
+        } else {
+            null
+        }
+    }
+
+    override suspend fun deleteObject(path: String) {
+        signed("DELETE", key = path, body = ByteArray(0))
+    }
+
+    override suspend fun healthCheck(): HealthStatus {
+        return try {
+            val response = signed("GET", query = "list-type=2&max-keys=1", body = ByteArray(0))
+            when (response.status) {
+                in 200..299 -> HealthStatus.HEALTHY
+                401, 403 -> HealthStatus.AUTH_REQUIRED
+                else -> HealthStatus.UNREACHABLE
+            }
+        } catch (_: Exception) {
+            HealthStatus.UNREACHABLE
+        }
+    }
+
+    override suspend fun disconnect() {
+        connected = false
+    }
+
+    private fun putNew(path: String, bytes: ByteArray) {
+        val response = signed("PUT", key = path, body = bytes)
+        require(response.status in 200..299) { "S3 put failed with HTTP ${response.status}" }
+    }
+
+    private fun signed(method: String, key: String? = null, query: String? = null, body: ByteArray): HttpResponse {
+        val url = objectUrl(key, query)
+        HttpsPolicy.requireHttps(url, config.allowLoopbackHttpForTests)
+        val signed = AwsSigV4.sign(
+            method = method,
+            url = url,
+            headers = mapOf("content-type" to "application/octet-stream"),
+            payload = body,
+            accessKey = config.accessKey,
+            secretKey = config.secretKey,
+            region = config.region,
+        )
+        return transport.execute(HttpRequest(method, url, signed.headers, if (method == "GET" || method == "HEAD" || method == "DELETE") null else body))
+    }
+
+    private fun objectUrl(key: String?, query: String?): String {
+        val endpoint = config.endpoint.trimEnd('/')
+        val encodedKey = key?.split('/')?.joinToString("/") { encode(it) }
+        val base = if (config.pathStyle) {
+            if (encodedKey == null) "$endpoint/${config.bucket}" else "$endpoint/${config.bucket}/$encodedKey"
+        } else {
+            val uri = java.net.URI(endpoint)
+            val hostBase = "${uri.scheme}://${config.bucket}.${uri.host}${if (uri.port == -1) "" else ":${uri.port}"}"
+            if (encodedKey == null) hostBase else "$hostBase/$encodedKey"
+        }
+        return if (query.isNullOrBlank()) base else "$base?$query"
+    }
+
+    private fun objectPrefix(): String {
+        val prefix = config.prefix.trim('/')
+        return if (prefix.isEmpty()) "" else "$prefix/"
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
+
+    private fun sha256(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString(separator = "") { byte -> "%02x".format(byte) }
+}
