@@ -6,6 +6,8 @@ import com.morogoyo.ideavault.core.ai.SpeechToTextProvider
 import com.morogoyo.ideavault.core.ai.UnavailableEmbedding
 import com.morogoyo.ideavault.core.ai.UnavailableHandwritingOcr
 import com.morogoyo.ideavault.core.ai.UnavailableSpeechToText
+import com.morogoyo.ideavault.core.capture.CaptureClosePolicy
+import com.morogoyo.ideavault.core.capture.CaptureDiscard
 import com.morogoyo.ideavault.core.capture.CaptureModeAvailability
 import com.morogoyo.ideavault.core.capture.EmptyCaptureGuard
 import com.morogoyo.ideavault.core.capture.LowStoragePolicy
@@ -76,6 +78,41 @@ class Sprint1UseCaseTest {
     }
 
     @Test
+    fun e02VoiceDraftRecoveryRestoresEncryptedAudio() {
+        val drafts = InMemoryDraftRepository()
+        val blobs = InMemoryBlobStore()
+        val draftUseCases = DraftUseCases(drafts, blobs, clock)
+        val audio = byteArrayOf(1, 2, 3, 4, 5)
+        draftUseCases.autosaveVoice("draft-voice", audio)
+        val recovered = draftUseCases.recover(CaptureMode.VOICE)
+        assertNotNull(recovered)
+        assertArrayEquals(audio, draftUseCases.recoverAudio(recovered!!))
+        assertTrue(blobs.contains(recovered.audioBlob!!))
+    }
+
+    @Test
+    fun discardAndCancelClearDraftsWithoutSavingIdeas() {
+        val ideas = InMemoryIdeaRepository()
+        val drafts = InMemoryDraftRepository()
+        val blobs = InMemoryBlobStore()
+        val draftUseCases = DraftUseCases(drafts, blobs, clock)
+        draftUseCases.autosaveInk(
+            "draft-ink",
+            InkDocument(listOf(InkStroke(listOf(InkPoint(0f, 0f), InkPoint(3f, 3f))))),
+        )
+        draftUseCases.autosaveVoice("draft-voice", byteArrayOf(9, 8, 7))
+        val voiceHash = drafts.getDraft("draft-voice")!!.audioBlob!!
+        CaptureDiscard.discardDraft(drafts, ideas, "draft-ink", blobs)
+        CaptureDiscard.discardDraft(drafts, ideas, "draft-voice", blobs)
+        assertNull(drafts.getDraft("draft-ink"))
+        assertNull(drafts.getDraft("draft-voice"))
+        assertFalse(blobs.contains(voiceHash))
+        assertTrue(ideas.listRecent(10).isEmpty())
+        assertFalse(CaptureClosePolicy.savesOnClose(CaptureMode.STYLUS, explicitDiscard = true))
+        assertFalse(CaptureClosePolicy.savesOnClose(CaptureMode.VOICE, explicitDiscard = true))
+    }
+
+    @Test
     fun e03OfflineVoiceSavesAudioAndQueuesTranscription() = runBlocking {
         val ideas = InMemoryIdeaRepository()
         val blobs = InMemoryBlobStore()
@@ -118,6 +155,14 @@ class Sprint1UseCaseTest {
     }
 
     @Test
+    fun discardAndCancelDoNotSaveCaptures() {
+        assertFalse(CaptureClosePolicy.savesOnClose(CaptureMode.STYLUS, explicitDiscard = true))
+        assertFalse(CaptureClosePolicy.savesOnClose(CaptureMode.VOICE, explicitDiscard = true))
+        assertFalse(CaptureClosePolicy.savesOnClose(CaptureMode.STYLUS, explicitDiscard = false))
+        assertTrue(CaptureClosePolicy.savesOnClose(CaptureMode.TEXT, explicitDiscard = false))
+    }
+
+    @Test
     fun e05MicDeniedKeepsTypingAndInkAvailable() {
         assertFalse(CaptureModeAvailability.isAvailable(CaptureMode.VOICE, MicAccess.DENIED))
         assertTrue(CaptureModeAvailability.isAvailable(CaptureMode.TEXT, MicAccess.DENIED))
@@ -149,6 +194,20 @@ class Sprint1UseCaseTest {
         DeleteIdeaUseCase(ideas, clock).delete(saved.idea.id)
         assertEquals(1, ListIdeasUseCase(ideas).list().size)
         assertNull(ListIdeasUseCase(ideas).list().firstOrNull { it.id == saved.idea.id })
+    }
+
+    @Test
+    fun deletingAnIdeaPrunesItsEncryptedBlobs() {
+        val ideas = InMemoryIdeaRepository()
+        val blobs = InMemoryBlobStore()
+        val queue = InMemoryTranscriptionQueue()
+        val create = CreateIdeaUseCase(ideas, blobs, queue, clock, ids, device)
+        val saved = create.captureVoice(byteArrayOf(4, 5, 6)) as SaveResult.Saved
+        val hash = saved.idea.audioBlob!!
+        assertTrue(blobs.contains(hash))
+        DeleteIdeaUseCase(ideas, clock, blobs).delete(saved.idea.id)
+        assertFalse(blobs.contains(hash))
+        assertTrue(ListIdeasUseCase(ideas).list().isEmpty())
     }
 
     @Test

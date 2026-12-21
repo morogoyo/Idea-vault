@@ -54,6 +54,7 @@ class VaultSession(
             VaultDatabase.open(appContext).also {
                 database = it
                 _ready.value = true
+                salvagePlaintextAudioLocked(it)
             }
         }
     }
@@ -74,7 +75,21 @@ class VaultSession(
 
     suspend fun editIdea(): EditIdeaUseCase = EditIdeaUseCase(ensureOpen().store, clock)
 
-    suspend fun deleteIdea(): DeleteIdeaUseCase = DeleteIdeaUseCase(ensureOpen().store, clock)
+    suspend fun deleteIdea(): DeleteIdeaUseCase {
+        val db = ensureOpen()
+        return DeleteIdeaUseCase(db.store, clock, db.blobs)
+    }
+
+    private fun salvagePlaintextAudioLocked(db: VaultDatabase) {
+        val leftovers = com.morogoyo.ideavault.capture.VoiceRecorder.leftoverPlaintextFiles(appContext)
+        leftovers.forEach { file ->
+            val bytes = runCatching { file.readBytes() }.getOrDefault(ByteArray(0))
+            if (bytes.isNotEmpty() && file.name.endsWith(".m4a") && file.parentFile?.name == "voice-capture") {
+                DraftUseCases(db.store, db.blobs, clock).autosaveVoice("draft-voice", bytes)
+            }
+            file.delete()
+        }
+    }
 
     suspend fun transcribeQueued(): TranscribeQueuedUseCase {
         val db = ensureOpen()

@@ -31,7 +31,7 @@ class InMemoryIdeaRepository : IdeaRepository {
             .split(' ')
             .map { it.removePrefix("\"").removeSuffix("\"*").removeSuffix("\"") }
             .filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return listRecent(limit)
+        if (tokens.isEmpty()) return emptyList()
         return listRecent(Int.MAX_VALUE)
             .filter { idea ->
                 val haystack = idea.searchableText().lowercase()

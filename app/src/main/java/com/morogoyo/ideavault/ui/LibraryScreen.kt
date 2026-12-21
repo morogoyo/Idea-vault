@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier as ComposeModifier
@@ -55,7 +56,6 @@ import com.morogoyo.ideavault.data.VaultSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 fun LibraryScreen(
@@ -63,9 +63,10 @@ fun LibraryScreen(
     refreshToken: Int,
     onCapture: (String) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var ideas by remember { mutableStateOf<List<Idea>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<IdeaId?>(null) }
+    var selectedIdValue by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedId = selectedIdValue?.let { IdeaId(it) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
@@ -82,10 +83,10 @@ fun LibraryScreen(
                 }
                 ideas = list
                 if (selectedId != null && list.none { it.id == selectedId }) {
-                    selectedId = list.firstOrNull()?.id
+                    selectedIdValue = list.firstOrNull()?.id?.value
                 }
                 if (selectedId == null && list.isNotEmpty()) {
-                    selectedId = list.first().id
+                    selectedIdValue = list.first().id.value
                 }
             }.onFailure {
                 error = "Couldn't load ideas"
@@ -109,7 +110,7 @@ fun LibraryScreen(
                     loading = loading,
                     error = error,
                     onRetry = { reload() },
-                    onSelect = { selectedId = it },
+                    onSelect = { selectedIdValue = it.value },
                     onCapture = onCapture,
                     modifier = ComposeModifier
                         .width(400.dp)
@@ -140,7 +141,7 @@ fun LibraryScreen(
                 session = session,
                 onChanged = { reload() },
                 showBack = true,
-                onBack = { selectedId = null },
+                onBack = { selectedIdValue = null },
             )
         } else {
             IdeaListPane(
@@ -151,7 +152,7 @@ fun LibraryScreen(
                 loading = loading,
                 error = error,
                 onRetry = { reload() },
-                onSelect = { selectedId = it },
+                onSelect = { selectedIdValue = it.value },
                 onCapture = onCapture,
                 modifier = ComposeModifier.fillMaxSize(),
             )
@@ -417,11 +418,16 @@ private fun InkDetail(session: VaultSession, idea: Idea) {
 private fun AudioPlayerBar(session: VaultSession, idea: Idea) {
     var playing by remember(idea.id) { mutableStateOf(false) }
     var player by remember(idea.id) { mutableStateOf<MediaPlayer?>(null) }
+    var source by remember(idea.id) { mutableStateOf<ByteArrayMediaDataSource?>(null) }
+    fun releasePlayback() {
+        runCatching { player?.release() }
+        runCatching { source?.close() }
+        player = null
+        source = null
+        playing = false
+    }
     DisposableEffect(idea.id) {
-        onDispose {
-            player?.release()
-            player = null
-        }
+        onDispose { releasePlayback() }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
@@ -437,19 +443,25 @@ private fun AudioPlayerBar(session: VaultSession, idea: Idea) {
                     val hash = idea.audioBlob ?: return@Button
                     kotlinx.coroutines.MainScope().launch {
                         val bytes = withContext(Dispatchers.IO) { session.ensureOpen().blobs.get(hash) } ?: return@launch
-                        val temp = File.createTempFile("play-", ".m4a")
-                        temp.writeBytes(bytes)
-                        val mediaPlayer = MediaPlayer().apply {
-                            setDataSource(temp.absolutePath)
-                            setOnCompletionListener {
-                                playing = false
-                                temp.delete()
+                        try {
+                            releasePlayback()
+                            val dataSource = ByteArrayMediaDataSource(bytes)
+                            val mediaPlayer = MediaPlayer().apply {
+                                setDataSource(dataSource)
+                                setOnCompletionListener { playing = false }
+                                setOnErrorListener { _, _, _ ->
+                                    releasePlayback()
+                                    true
+                                }
+                                prepare()
+                                start()
                             }
-                            prepare()
-                            start()
+                            source = dataSource
+                            player = mediaPlayer
+                            playing = true
+                        } catch (_: Exception) {
+                            releasePlayback()
                         }
-                        player = mediaPlayer
-                        playing = true
                     }
                 }
             },

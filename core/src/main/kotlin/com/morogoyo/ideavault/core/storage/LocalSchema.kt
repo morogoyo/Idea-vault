@@ -89,6 +89,7 @@ class MigrationFailedException(
 interface SnapshotStore {
     fun vacuumIntoSnapshot(): String
     fun restore(snapshotPath: String)
+    fun deleteSnapshot(snapshotPath: String)
 }
 
 /**
@@ -108,25 +109,29 @@ class SchemaMigrator(
         if (afterCreate >= targetVersion) return
         val snapshot = snapshots.vacuumIntoSnapshot()
         try {
-            migrations
-                .filter { it.from >= afterCreate && it.to <= targetVersion }
-                .sortedBy { it.to }
-                .forEach { migration ->
-                    if (engine.userVersion() != migration.from) {
-                        throw MigrationFailedException(
-                            "expected user_version ${migration.from} before migrating to ${migration.to}",
-                        )
+            engine.inTransaction {
+                migrations
+                    .filter { it.from >= afterCreate && it.to <= targetVersion }
+                    .sortedBy { it.to }
+                    .forEach { migration ->
+                        if (engine.userVersion() != migration.from) {
+                            throw MigrationFailedException(
+                                "expected user_version ${migration.from} before migrating to ${migration.to}",
+                            )
+                        }
+                        migration.statements.forEach { engine.execute(it) }
+                        engine.setUserVersion(migration.to)
                     }
-                    migration.statements.forEach { engine.execute(it) }
-                    engine.setUserVersion(migration.to)
+                if (engine.userVersion() != targetVersion) {
+                    throw MigrationFailedException(
+                        "schema ended at ${engine.userVersion()} instead of $targetVersion",
+                    )
                 }
-            if (engine.userVersion() != targetVersion) {
-                throw MigrationFailedException(
-                    "schema ended at ${engine.userVersion()} instead of $targetVersion",
-                )
             }
+            snapshots.deleteSnapshot(snapshot)
         } catch (error: Throwable) {
             snapshots.restore(snapshot)
+            snapshots.deleteSnapshot(snapshot)
             throw MigrationFailedException("migration failed; restored pre-migration snapshot", error)
         }
     }

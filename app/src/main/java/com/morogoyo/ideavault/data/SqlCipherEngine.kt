@@ -57,12 +57,27 @@ class SqlCipherEngine(
     }
 
     override fun vacuumInto(destinationPath: String) {
-        require(!destinationPath.contains('\'')) { "snapshot path must not contain quotes" }
-        db.rawExecSQL("VACUUM INTO '$destinationPath'")
+        val destination = File(destinationPath).canonicalFile
+        require(!destination.path.contains('\'')) { "snapshot path must not contain quotes" }
+        db.rawExecSQL("VACUUM INTO '${destination.path}'")
     }
 
     override fun close() {
         db.close()
+    }
+
+    override fun <T> inTransaction(block: () -> T): T {
+        if (db.inTransaction()) {
+            return block()
+        }
+        db.beginTransaction()
+        return try {
+            val result = block()
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun reopen() {

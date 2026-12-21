@@ -28,6 +28,7 @@ class FtsAndMigrationTest {
             assertEquals(listOf("3"), store.search("supplier").map { it.id.value })
             assertEquals(listOf("4"), store.search("Garden").map { it.id.value })
             assertTrue(store.search("missing-token").isEmpty())
+            assertTrue(store.search("!!!").isEmpty())
         }
     }
 
@@ -97,7 +98,39 @@ class FtsAndMigrationTest {
         )
         migrator.migrateTo(2)
         assertEquals(2, engine.userVersion())
+        assertTrue(Files.notExists(dbPath.resolveSibling("pre-migration.snapshot")))
         engine.close()
+    }
+
+    @Test
+    fun transactionRollsBackFailedIdeaAndFtsWrites() {
+        val (engine, _) = JdbcSqlEngine.temporary()
+        engine.useAndClose {
+            LocalSchema.applyV1(engine)
+            val store = SqlVaultStore(engine)
+            try {
+                engine.inTransaction {
+                    store.upsert(idea("tx-1", typed = "should roll back"))
+                    engine.execute("INSERT INTO missing_table(id) VALUES (1)")
+                }
+                fail("transaction should fail")
+            } catch (_: Exception) {
+            }
+            assertTrue(store.listRecent(10).isEmpty())
+            assertTrue(store.search("roll").isEmpty())
+        }
+    }
+
+    @Test
+    fun transactionCommitsIdeaAndFtsTogether() {
+        val (engine, _) = JdbcSqlEngine.temporary()
+        engine.useAndClose {
+            LocalSchema.applyV1(engine)
+            val store = SqlVaultStore(engine)
+            store.upsert(idea("tx-2", typed = "committed hinges"))
+            assertEquals("committed hinges", store.get(IdeaId("tx-2"))!!.typedText)
+            assertEquals(listOf("tx-2"), store.search("hinges").map { it.id.value })
+        }
     }
 
     private fun idea(

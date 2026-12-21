@@ -42,12 +42,14 @@ class AndroidKeystoreKeyWrapper(
     fun usedStrongBox(): Boolean = strongBoxUsed
 
     private fun secretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(alias, null) as? SecretKey
-        if (existing != null) return existing
-        val preferStrongBox = KeystoreWrapPolicy.PREFER_STRONGBOX &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        return generateKey(preferStrongBox = preferStrongBox)
+        synchronized(KEY_LOCK) {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(alias, null) as? SecretKey
+            if (existing != null) return existing
+            val preferStrongBox = KeystoreWrapPolicy.PREFER_STRONGBOX &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            return generateKey(preferStrongBox = preferStrongBox)
+        }
     }
 
     private fun generateKey(preferStrongBox: Boolean): SecretKey {
@@ -86,6 +88,7 @@ class AndroidKeystoreKeyWrapper(
         const val BLOB_WRAP_ALIAS = "idea_vault_blob_wrap"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private val KEY_LOCK = Any()
         @Volatile
         private var strongBoxUsed: Boolean = false
     }

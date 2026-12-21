@@ -68,6 +68,24 @@ class JdbcSqlEngine(
         connection.close()
     }
 
+    override fun <T> inTransaction(block: () -> T): T {
+        if (!connection.autoCommit) {
+            return block()
+        }
+        val previous = connection.autoCommit
+        connection.autoCommit = false
+        return try {
+            val result = block()
+            connection.commit()
+            result
+        } catch (error: Throwable) {
+            connection.rollback()
+            throw error
+        } finally {
+            connection.autoCommit = previous
+        }
+    }
+
     fun reopen() {
         close()
         connection = open()
@@ -115,5 +133,9 @@ class FileSnapshotStore(
             java.nio.file.StandardCopyOption.REPLACE_EXISTING,
         )
         engine.reopen()
+    }
+
+    override fun deleteSnapshot(snapshotPath: String) {
+        Files.deleteIfExists(Path.of(snapshotPath))
     }
 }

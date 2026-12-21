@@ -49,7 +49,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.morogoyo.ideavault.IdeaVaultApplication
 import com.morogoyo.ideavault.core.CaptureMode
-import com.morogoyo.ideavault.core.InkCodec
+import com.morogoyo.ideavault.core.capture.CaptureClosePolicy
+import com.morogoyo.ideavault.core.capture.CaptureDiscard
 import com.morogoyo.ideavault.core.capture.CaptureModeAvailability
 import com.morogoyo.ideavault.core.capture.EmptyCaptureGuard
 import com.morogoyo.ideavault.core.capture.LowStoragePolicy
@@ -68,6 +69,7 @@ class CaptureActivity : ComponentActivity() {
     private val pausedState = mutableStateOf(false)
     private val micDeniedState = mutableStateOf(false)
     private val recoveredDraftState = mutableStateOf<String?>(null)
+    private val recoveredVoiceBytes = mutableStateOf<ByteArray?>(null)
     private lateinit var recorder: VoiceRecorder
     private val inkController = InkCanvasController()
     private val textState = mutableStateOf("")
@@ -112,6 +114,9 @@ class CaptureActivity : ComponentActivity() {
                     session.openInBackground()
                     recoverDraft(session)
                     lowStorageState.value = LowStoragePolicy.shouldWarn(filesDir.usableSpace)
+                    if (modeState.value == CaptureModeExtra.VOICE && recoveredVoiceBytes.value == null) {
+                        beginVoiceCapture()
+                    }
                 }
                 CaptureOverlay(
                     mode = modeState.value,
@@ -139,15 +144,14 @@ class CaptureActivity : ComponentActivity() {
                     onClearInk = { inkController.clear() },
                     onPauseVoice = { togglePause() },
                     onStopVoice = { scope.launch { saveVoice(session) } },
+                    onSaveRecoveredVoice = { scope.launch { saveRecoveredVoice(session) } },
                     onUseText = { switchMode(CaptureModeExtra.TEXT) },
                     onUseStylus = { switchMode(CaptureModeExtra.STYLUS) },
                     onOpenSettings = { openAppSettings() },
                     onClose = { scope.launch { closeCapture(session) } },
+                    onDiscard = { scope.launch { discardCapture(session) } },
                 )
             }
-        }
-        if (mode == CaptureModeExtra.VOICE) {
-            beginVoiceCapture()
         }
     }
 
@@ -157,6 +161,7 @@ class CaptureActivity : ComponentActivity() {
         kotlinx.coroutines.MainScope().launch {
             persistTextDraft(session)
             persistInkDraft(session)
+            persistVoiceDraft(session)
         }
     }
 
@@ -168,7 +173,7 @@ class CaptureActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (recordingState.value) {
+        if (!isChangingConfigurations && recordingState.value) {
             recorder.cancel()
         }
         super.onDestroy()
@@ -197,8 +202,12 @@ class CaptureActivity : ComponentActivity() {
                 inkController.restore(drafts.recoverInk(it))
                 recoveredDraftState.value = "Recovered an unfinished handwritten idea"
             }
-            CaptureModeExtra.VOICE -> drafts.recover(CaptureMode.VOICE)?.let {
-                recoveredDraftState.value = "Recovered an unfinished recording"
+            CaptureModeExtra.VOICE -> drafts.recover(CaptureMode.VOICE)?.let { draft ->
+                val audio = drafts.recoverAudio(draft)
+                if (audio != null && audio.isNotEmpty()) {
+                    recoveredVoiceBytes.value = audio
+                    recoveredDraftState.value = "Recovered an unfinished recording"
+                }
             }
         }
     }
@@ -215,6 +224,19 @@ class CaptureActivity : ComponentActivity() {
         val document = inkController.document()
         if (document.isEmpty()) return
         session.drafts().autosaveInk(INK_DRAFT_ID, document)
+        draftStatusState.value = "Draft saved"
+    }
+
+    private suspend fun persistVoiceDraft(session: com.morogoyo.ideavault.data.VaultSession) {
+        if (modeState.value != CaptureModeExtra.VOICE) return
+        if (!recordingState.value && recoveredVoiceBytes.value == null) return
+        val audio = when {
+            recordingState.value -> recorder.stop().also { recordingState.value = false }
+            else -> recoveredVoiceBytes.value ?: return
+        }
+        if (audio.isEmpty()) return
+        session.drafts().autosaveVoice(VOICE_DRAFT_ID, audio)
+        recoveredVoiceBytes.value = audio
         draftStatusState.value = "Draft saved"
     }
 
@@ -242,8 +264,9 @@ class CaptureActivity : ComponentActivity() {
     }
 
     private suspend fun saveVoice(session: com.morogoyo.ideavault.data.VaultSession) {
-        val audio = if (recordingState.value) recorder.stop() else ByteArray(0)
+        val audio = if (recordingState.value) recorder.stop() else recoveredVoiceBytes.value ?: ByteArray(0)
         recordingState.value = false
+        recoveredVoiceBytes.value = null
         val result = session.createIdea().captureVoice(audio, VOICE_DRAFT_ID, session.ensureOpen().store)
         if (result is SaveResult.Saved) {
             session.transcribeQueued().processPending()
@@ -251,18 +274,38 @@ class CaptureActivity : ComponentActivity() {
         finish()
     }
 
+    private suspend fun saveRecoveredVoice(session: com.morogoyo.ideavault.data.VaultSession) {
+        saveVoice(session)
+    }
+
     private suspend fun closeCapture(session: com.morogoyo.ideavault.data.VaultSession) {
-        when (modeState.value) {
-            CaptureModeExtra.TEXT -> {
-                if (EmptyCaptureGuard.shouldSaveText(textState.value)) saveText(session) else finish()
-            }
-            CaptureModeExtra.STYLUS -> {
-                if (EmptyCaptureGuard.shouldSaveInk(inkController.document())) saveInk(session) else finish()
-            }
-            else -> {
-                if (recordingState.value) saveVoice(session) else finish()
-            }
+        val mode = when (modeState.value) {
+            CaptureModeExtra.STYLUS -> CaptureMode.STYLUS
+            CaptureModeExtra.VOICE -> CaptureMode.VOICE
+            else -> CaptureMode.TEXT
         }
+        if (CaptureClosePolicy.savesOnClose(mode, explicitDiscard = false) &&
+            EmptyCaptureGuard.shouldSaveText(textState.value)
+        ) {
+            saveText(session)
+        } else if (mode == CaptureMode.TEXT) {
+            finish()
+        } else {
+            discardCapture(session)
+        }
+    }
+
+    private suspend fun discardCapture(session: com.morogoyo.ideavault.data.VaultSession) {
+        if (recordingState.value) {
+            recorder.cancel()
+            recordingState.value = false
+        }
+        recoveredVoiceBytes.value = null
+        inkController.clear()
+        val db = session.ensureOpen()
+        CaptureDiscard.discardDraft(db.store, db.store, INK_DRAFT_ID, db.blobs)
+        CaptureDiscard.discardDraft(db.store, db.store, VOICE_DRAFT_ID, db.blobs)
+        finish()
     }
 
     private fun beginVoiceCapture() {
@@ -398,10 +441,12 @@ private fun CaptureOverlay(
     onClearInk: () -> Unit,
     onPauseVoice: () -> Unit,
     onStopVoice: () -> Unit,
+    onSaveRecoveredVoice: () -> Unit,
     onUseText: () -> Unit,
     onUseStylus: () -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
+    onDiscard: () -> Unit,
 ) {
     Box(
         modifier = ComposeModifier
@@ -431,26 +476,30 @@ private fun CaptureOverlay(
                     Spacer(modifier = ComposeModifier.height(8.dp))
                 }
                 when {
-                    waitingForUnlock -> UnlockPane(onUnlock = onUnlock, onCancel = onClose)
+                    waitingForUnlock -> UnlockPane(onUnlock = onUnlock, onCancel = onDiscard)
                     mode == CaptureModeExtra.STYLUS -> StylusPane(
                         controller = inkController,
                         draftStatus = draftStatus,
                         onUndo = onUndoInk,
                         onClear = onClearInk,
                         onSave = onSaveInk,
-                        onClose = onClose,
+                        onClose = onDiscard,
                     )
                     mode == CaptureModeExtra.VOICE && micDenied -> MicDeniedPane(
                         onOpenSettings = onOpenSettings,
                         onUseStylus = onUseStylus,
                         onUseText = onUseText,
                     )
+                    mode == CaptureModeExtra.VOICE && recovered != null && !recording -> RecoveredVoicePane(
+                        onSave = onSaveRecoveredVoice,
+                        onDiscard = onDiscard,
+                    )
                     mode == CaptureModeExtra.VOICE -> VoicePane(
                         recording = recording,
                         paused = paused,
                         onPause = onPauseVoice,
                         onStop = onStopVoice,
-                        onClose = onClose,
+                        onClose = onDiscard,
                     )
                     else -> TextPane(
                         text = text,
@@ -544,6 +593,25 @@ private fun StylusPane(
         }
         Button(onClick = onSave, modifier = ComposeModifier.sizeIn(minHeight = 56.dp)) {
             Text("Save")
+        }
+    }
+}
+
+@Composable
+private fun RecoveredVoicePane(
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+) {
+    Text(text = "Recovered voice idea", style = MaterialTheme.typography.titleLarge)
+    Spacer(modifier = ComposeModifier.height(8.dp))
+    Text("An unfinished recording was restored from the encrypted draft.")
+    Spacer(modifier = ComposeModifier.height(16.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(onClick = onSave, modifier = ComposeModifier.sizeIn(minHeight = 56.dp)) {
+            Text("Save idea")
+        }
+        TextButton(onClick = onDiscard, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
+            Text("Discard")
         }
     }
 }

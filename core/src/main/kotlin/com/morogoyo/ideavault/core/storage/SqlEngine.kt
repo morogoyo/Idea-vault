@@ -7,6 +7,7 @@ interface SqlEngine {
     fun setUserVersion(version: Int)
     fun vacuumInto(destinationPath: String)
     fun close()
+    fun <T> inTransaction(block: () -> T): T
 }
 
 object FtsQuery {

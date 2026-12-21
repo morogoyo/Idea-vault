@@ -4,6 +4,7 @@ import com.morogoyo.ideavault.core.BlobHash
 import com.morogoyo.ideavault.core.ContentHash
 import com.morogoyo.ideavault.core.crypto.AesGcm
 import com.morogoyo.ideavault.core.crypto.KeyWrapper
+import com.morogoyo.ideavault.core.crypto.WrappedKey
 import com.morogoyo.ideavault.core.storage.BlobStore
 import java.io.File
 
@@ -19,27 +20,37 @@ class EncryptedFileBlobStore(
         directory.mkdirs()
     }
 
+    @Synchronized
     override fun put(bytes: ByteArray): BlobHash {
         val hash = ContentHash.sha256Hex(bytes)
-        val blobFile = blobFile(hash)
-        val keyFile = keyFile(hash)
-        if (!blobFile.exists()) {
-            val fileKey = AesGcm.randomKey()
+        if (isComplete(hash)) return hash
+        val fileKey = AesGcm.randomKey()
+        try {
             val ciphertext = AesGcm.encrypt(fileKey, bytes, aad = hash.sha256.toByteArray())
-            blobFile.writeBytes(ciphertext)
-            keyFile.writeBytes(keyWrapper.wrap(fileKey).toStorageBytes())
+            val wrapped = keyWrapper.wrap(fileKey).toStorageBytes()
+            val keyTemp = File(directory, "${hash.sha256}.key.tmp")
+            val blobTemp = File(directory, "${hash.sha256}.blob.tmp")
+            keyTemp.writeBytes(wrapped)
+            blobTemp.writeBytes(ciphertext)
+            if (!keyTemp.renameTo(keyFile(hash))) {
+                keyFile(hash).writeBytes(wrapped)
+                keyTemp.delete()
+            }
+            if (!blobTemp.renameTo(blobFile(hash))) {
+                blobFile(hash).writeBytes(ciphertext)
+                blobTemp.delete()
+            }
+        } finally {
             fileKey.fill(0)
         }
         return hash
     }
 
     override fun get(hash: BlobHash): ByteArray? {
-        val blobFile = blobFile(hash)
-        val keyFile = keyFile(hash)
-        if (!blobFile.exists() || !keyFile.exists()) return null
-        val fileKey = keyWrapper.unwrap(com.morogoyo.ideavault.core.crypto.WrappedKey.fromStorageBytes(keyFile.readBytes()))
+        if (!isComplete(hash)) return null
+        val fileKey = keyWrapper.unwrap(WrappedKey.fromStorageBytes(keyFile(hash).readBytes()))
         return try {
-            AesGcm.decrypt(fileKey, blobFile.readBytes(), aad = hash.sha256.toByteArray())
+            AesGcm.decrypt(fileKey, blobFile(hash).readBytes(), aad = hash.sha256.toByteArray())
         } finally {
             fileKey.fill(0)
         }
@@ -48,9 +59,14 @@ class EncryptedFileBlobStore(
     override fun delete(hash: BlobHash) {
         blobFile(hash).delete()
         keyFile(hash).delete()
+        File(directory, "${hash.sha256}.blob.tmp").delete()
+        File(directory, "${hash.sha256}.key.tmp").delete()
     }
 
-    override fun contains(hash: BlobHash): Boolean = blobFile(hash).exists()
+    override fun contains(hash: BlobHash): Boolean = isComplete(hash)
+
+    private fun isComplete(hash: BlobHash): Boolean =
+        blobFile(hash).exists() && keyFile(hash).exists()
 
     private fun blobFile(hash: BlobHash): File = File(directory, "${hash.sha256}.blob")
 

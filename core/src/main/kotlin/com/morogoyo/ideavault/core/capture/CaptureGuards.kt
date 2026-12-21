@@ -45,6 +45,17 @@ object CaptureModeAvailability {
         CaptureMode.entries.filter { isAvailable(it, micAccess) }
 }
 
+/**
+ * Explicit Discard / Cancel must not create an idea. Text Close may still save
+ * non-empty text, matching REQ-IV-04.
+ */
+object CaptureClosePolicy {
+    fun savesOnClose(mode: com.morogoyo.ideavault.core.CaptureMode, explicitDiscard: Boolean): Boolean {
+        if (explicitDiscard) return false
+        return mode == com.morogoyo.ideavault.core.CaptureMode.TEXT
+    }
+}
+
 object LowStoragePolicy {
     const val WARNING_BYTES: Long = 50L * 1024L * 1024L
 

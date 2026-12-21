@@ -17,6 +17,12 @@ class SqlVaultStore(
 ) : IdeaRepository, DraftRepository, AttachmentRepository, TranscriptionQueue {
 
     override fun upsert(idea: Idea) {
+        engine.inTransaction {
+            upsertLocked(idea)
+        }
+    }
+
+    private fun upsertLocked(idea: Idea) {
         engine.execute(
             """
             INSERT INTO ideas (
@@ -89,7 +95,7 @@ class SqlVaultStore(
     override fun search(query: String, limit: Int): List<Idea> {
         require(limit >= 0) { "limit must be >= 0" }
         val match = FtsQuery.matchExpression(query)
-        if (match.isEmpty()) return listRecent(limit)
+        if (match.isEmpty()) return emptyList()
         return engine.query(
             """
             SELECT ideas.* FROM ideas_fts

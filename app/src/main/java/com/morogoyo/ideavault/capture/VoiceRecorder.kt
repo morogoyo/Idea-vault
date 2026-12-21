@@ -7,6 +7,8 @@ import java.io.File
 
 /**
  * Foreground-only recorder owned by CaptureActivity (A4).
+ * MediaRecorder writes a short-lived plaintext file under noBackupFilesDir;
+ * callers encrypt it immediately and delete the plaintext copy.
  */
 class VoiceRecorder(
     private val context: Context,
@@ -20,7 +22,7 @@ class VoiceRecorder(
 
     fun start(): File {
         stopInternal(delete = true)
-        val directory = File(context.cacheDir, "voice-drafts").apply { mkdirs() }
+        val directory = captureDir(context)
         val file = File(directory, "draft-${System.currentTimeMillis()}.m4a")
         val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
@@ -62,6 +64,7 @@ class VoiceRecorder(
         stopInternal(delete = false)
         val bytes = file?.takeIf { it.exists() }?.readBytes() ?: ByteArray(0)
         file?.delete()
+        outputFile = null
         return bytes
     }
 
@@ -82,7 +85,23 @@ class VoiceRecorder(
         isPaused = false
         if (delete) {
             outputFile?.delete()
+            outputFile = null
         }
-        if (delete) outputFile = null
+    }
+
+    companion object {
+        fun captureDir(context: Context): File =
+            File(context.noBackupFilesDir, "voice-capture").apply { mkdirs() }
+
+        fun leftoverPlaintextFiles(context: Context): List<File> {
+            val dirs = listOf(
+                captureDir(context),
+                File(context.cacheDir, "voice-drafts"),
+                File(context.cacheDir, "playback"),
+            )
+            return dirs.flatMap { dir ->
+                dir.listFiles()?.filter { it.isFile } ?: emptyList()
+            }
+        }
     }
 }

@@ -29,7 +29,7 @@ class VaultDatabase private constructor(
             val snapshotDir = File(vaultDir, "snapshots")
             val dbWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.DB_WRAP_ALIAS)
             val blobWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.BLOB_WRAP_ALIAS)
-            val dbKey = cachedKey ?: unwrapOrCreateDbKey(keyFile, dbWrapper).also { cachedKey = it }
+            val dbKey = cachedKey ?: unwrapOrCreateDbKey(dbFile, keyFile, dbWrapper).also { cachedKey = it }
             val engine = SqlCipherEngine(dbFile, dbKey)
             SchemaMigrator(
                 engine = engine,
@@ -45,9 +45,16 @@ class VaultDatabase private constructor(
             )
         }
 
-        private fun unwrapOrCreateDbKey(keyFile: File, wrapper: AndroidKeystoreKeyWrapper): ByteArray {
+        private fun unwrapOrCreateDbKey(
+            dbFile: File,
+            keyFile: File,
+            wrapper: AndroidKeystoreKeyWrapper,
+        ): ByteArray {
             if (keyFile.exists()) {
                 return wrapper.unwrap(WrappedKey.fromStorageBytes(keyFile.readBytes()))
+            }
+            check(!dbFile.exists()) {
+                "Encrypted database exists but the wrapped key file is missing"
             }
             val raw = AesGcm.randomKey()
             keyFile.writeBytes(wrapper.wrap(raw).toStorageBytes())
