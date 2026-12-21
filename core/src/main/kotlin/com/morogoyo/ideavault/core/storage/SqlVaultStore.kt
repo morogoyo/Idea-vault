@@ -92,6 +92,9 @@ class SqlVaultStore(
         ).map { it.toIdea() }
     }
 
+    override fun listIncludingDeleted(): List<Idea> =
+        engine.query("SELECT * FROM ideas ORDER BY updated_at DESC").map { it.toIdea() }
+
     override fun search(query: String, limit: Int): List<Idea> {
         require(limit >= 0) { "limit must be >= 0" }
         val match = FtsQuery.matchExpression(query)
@@ -116,6 +119,13 @@ class SqlVaultStore(
                 status = IdeaStatus.TRASHED,
             ),
         )
+    }
+
+    override fun purge(id: IdeaId) {
+        engine.inTransaction {
+            engine.execute("DELETE FROM ideas_fts WHERE idea_id = ?", listOf(id.value))
+            engine.execute("DELETE FROM ideas WHERE id = ?", listOf(id.value))
+        }
     }
 
     override fun saveDraft(draft: Draft) {
@@ -149,6 +159,9 @@ class SqlVaultStore(
             "SELECT * FROM drafts WHERE mode = ? ORDER BY updated_at DESC LIMIT 1",
             listOf(mode.name),
         ).firstOrNull()?.toDraft()
+
+    override fun listDrafts(): List<Draft> =
+        engine.query("SELECT * FROM drafts ORDER BY updated_at DESC").map { it.toDraft() }
 
     override fun deleteDraft(id: String) {
         engine.execute("DELETE FROM drafts WHERE id = ?", listOf(id))

@@ -40,6 +40,7 @@ class VoiceRecorder(
         }
         recorder = mediaRecorder
         outputFile = file
+        activeRecordingPath = file.absolutePath
         isRecording = true
         isPaused = false
         return file
@@ -83,13 +84,23 @@ class VoiceRecorder(
         recorder = null
         isRecording = false
         isPaused = false
+        activeRecordingPath = null
         if (delete) {
             outputFile?.delete()
             outputFile = null
         }
     }
 
+    fun releaseKeepingFile() {
+        stopInternal(delete = false)
+    }
+
     companion object {
+        val processStartedAtMs: Long = System.currentTimeMillis()
+
+        @Volatile
+        var activeRecordingPath: String? = null
+
         fun captureDir(context: Context): File =
             File(context.noBackupFilesDir, "voice-capture").apply { mkdirs() }
 

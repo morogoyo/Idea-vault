@@ -197,17 +197,30 @@ class Sprint1UseCaseTest {
     }
 
     @Test
-    fun deletingAnIdeaPrunesItsEncryptedBlobs() {
+    fun softDeleteKeepsBlobsAndPermanentPurgePrunesOnlyUnreferencedHashes() {
         val ideas = InMemoryIdeaRepository()
         val blobs = InMemoryBlobStore()
+        val drafts = InMemoryDraftRepository()
         val queue = InMemoryTranscriptionQueue()
         val create = CreateIdeaUseCase(ideas, blobs, queue, clock, ids, device)
-        val saved = create.captureVoice(byteArrayOf(4, 5, 6)) as SaveResult.Saved
-        val hash = saved.idea.audioBlob!!
-        assertTrue(blobs.contains(hash))
-        DeleteIdeaUseCase(ideas, clock, blobs).delete(saved.idea.id)
-        assertFalse(blobs.contains(hash))
-        assertTrue(ListIdeasUseCase(ideas).list().isEmpty())
+        val first = create.captureVoice(byteArrayOf(4, 5, 6)) as SaveResult.Saved
+        val second = create.captureVoice(byteArrayOf(4, 5, 6)) as SaveResult.Saved
+        val unique = create.captureVoice(byteArrayOf(7, 8, 9)) as SaveResult.Saved
+        val shared = first.idea.audioBlob!!
+        val uniqueHash = unique.idea.audioBlob!!
+        val useCase = DeleteIdeaUseCase(ideas, clock, blobs, drafts)
+
+        useCase.delete(first.idea.id)
+        assertTrue(blobs.contains(shared))
+        useCase.delete(unique.idea.id)
+        assertTrue(blobs.contains(uniqueHash))
+
+        useCase.purge(unique.idea.id)
+        assertFalse(blobs.contains(uniqueHash))
+
+        useCase.purge(first.idea.id)
+        assertTrue(blobs.contains(shared))
+        assertEquals(shared, ideas.get(second.idea.id)!!.audioBlob)
     }
 
     @Test

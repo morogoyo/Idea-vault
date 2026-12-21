@@ -33,12 +33,11 @@ class EncryptedFileBlobStore(
             keyTemp.writeBytes(wrapped)
             blobTemp.writeBytes(ciphertext)
             if (!keyTemp.renameTo(keyFile(hash))) {
-                keyFile(hash).writeBytes(wrapped)
-                keyTemp.delete()
+                throw IllegalStateException("Could not atomically store wrapped blob key")
             }
             if (!blobTemp.renameTo(blobFile(hash))) {
-                blobFile(hash).writeBytes(ciphertext)
-                blobTemp.delete()
+                keyFile(hash).delete()
+                throw IllegalStateException("Could not atomically store encrypted blob")
             }
         } finally {
             fileKey.fill(0)

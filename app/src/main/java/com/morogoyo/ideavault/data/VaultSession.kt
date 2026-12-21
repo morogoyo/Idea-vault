@@ -42,6 +42,17 @@ class VaultSession(
     @Volatile
     private var database: VaultDatabase? = null
 
+    @Volatile
+    var startupLeftoverPaths: Set<String> = emptySet()
+        private set
+
+    fun snapshotStartupLeftovers() {
+        startupLeftoverPaths = com.morogoyo.ideavault.capture.VoiceRecorder
+            .leftoverPlaintextFiles(appContext)
+            .map { it.absolutePath }
+            .toSet()
+    }
+
     val ocr = UnavailableHandwritingOcr
 
     fun openInBackground() {
@@ -77,14 +88,27 @@ class VaultSession(
 
     suspend fun deleteIdea(): DeleteIdeaUseCase {
         val db = ensureOpen()
-        return DeleteIdeaUseCase(db.store, clock, db.blobs)
+        return DeleteIdeaUseCase(db.store, clock, db.blobs, db.store)
     }
+
+    fun appScope(): CoroutineScope = scope
 
     private fun salvagePlaintextAudioLocked(db: VaultDatabase) {
         val leftovers = com.morogoyo.ideavault.capture.VoiceRecorder.leftoverPlaintextFiles(appContext)
         leftovers.forEach { file ->
+            val salvage = com.morogoyo.ideavault.capture.VoiceSalvagePolicy.shouldSalvage(
+                file = file,
+                startupSnapshot = startupLeftoverPaths,
+                activeRecordingPath = com.morogoyo.ideavault.capture.VoiceRecorder.activeRecordingPath,
+            )
+            if (!salvage) return@forEach
             val bytes = runCatching { file.readBytes() }.getOrDefault(ByteArray(0))
-            if (bytes.isNotEmpty() && file.name.endsWith(".m4a") && file.parentFile?.name == "voice-capture") {
+            val existing = db.store.getDraft("draft-voice")
+            if (bytes.isNotEmpty() &&
+                file.name.endsWith(".m4a") &&
+                file.parentFile?.name == "voice-capture" &&
+                existing?.audioBlob == null
+            ) {
                 DraftUseCases(db.store, db.blobs, clock).autosaveVoice("draft-voice", bytes)
             }
             file.delete()

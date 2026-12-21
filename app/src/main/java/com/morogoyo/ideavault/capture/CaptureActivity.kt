@@ -58,6 +58,7 @@ import com.morogoyo.ideavault.core.capture.MicAccess
 import com.morogoyo.ideavault.core.capture.VoiceCaptureGate
 import com.morogoyo.ideavault.core.usecase.SaveResult
 import com.morogoyo.ideavault.ui.IdeaVaultTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -157,8 +158,9 @@ class CaptureActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        checkpointVoiceRecording()
         val session = (application as IdeaVaultApplication).session
-        kotlinx.coroutines.MainScope().launch {
+        session.appScope().launch(Dispatchers.Main) {
             persistTextDraft(session)
             persistInkDraft(session)
             persistVoiceDraft(session)
@@ -174,9 +176,19 @@ class CaptureActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (!isChangingConfigurations && recordingState.value) {
-            recorder.cancel()
+            checkpointVoiceRecording()
         }
         super.onDestroy()
+    }
+
+    private fun checkpointVoiceRecording() {
+        if (modeState.value != CaptureModeExtra.VOICE || !recordingState.value) return
+        val audio = recorder.stop()
+        recordingState.value = false
+        if (audio.isNotEmpty()) {
+            recoveredVoiceBytes.value = audio
+            recoveredDraftState.value = "Recovered an unfinished recording"
+        }
     }
 
     private fun switchMode(mode: String) {
@@ -230,13 +242,10 @@ class CaptureActivity : ComponentActivity() {
     private suspend fun persistVoiceDraft(session: com.morogoyo.ideavault.data.VaultSession) {
         if (modeState.value != CaptureModeExtra.VOICE) return
         if (!recordingState.value && recoveredVoiceBytes.value == null) return
-        val audio = when {
-            recordingState.value -> recorder.stop().also { recordingState.value = false }
-            else -> recoveredVoiceBytes.value ?: return
-        }
+        val audio = recoveredVoiceBytes.value ?: return
         if (audio.isEmpty()) return
         session.drafts().autosaveVoice(VOICE_DRAFT_ID, audio)
-        recoveredVoiceBytes.value = audio
+        recoveredDraftState.value = "Recovered an unfinished recording"
         draftStatusState.value = "Draft saved"
     }
 
@@ -303,8 +312,10 @@ class CaptureActivity : ComponentActivity() {
         recoveredVoiceBytes.value = null
         inkController.clear()
         val db = session.ensureOpen()
-        CaptureDiscard.discardDraft(db.store, db.store, INK_DRAFT_ID, db.blobs)
-        CaptureDiscard.discardDraft(db.store, db.store, VOICE_DRAFT_ID, db.blobs)
+        when (modeState.value) {
+            CaptureModeExtra.STYLUS -> CaptureDiscard.discardDraft(db.store, db.store, INK_DRAFT_ID, db.blobs)
+            CaptureModeExtra.VOICE -> CaptureDiscard.discardDraft(db.store, db.store, VOICE_DRAFT_ID, db.blobs)
+        }
         finish()
     }
 

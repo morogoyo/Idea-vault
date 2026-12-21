@@ -26,6 +26,8 @@ class InMemoryIdeaRepository : IdeaRepository {
             .take(limit)
     }
 
+    override fun listIncludingDeleted(): List<Idea> = ideas.values.toList()
+
     override fun search(query: String, limit: Int): List<Idea> {
         val tokens = FtsQuery.matchExpression(query)
             .split(' ')
@@ -44,6 +46,10 @@ class InMemoryIdeaRepository : IdeaRepository {
         val existing = ideas[id] ?: return
         ideas[id] = existing.copy(deleted = true, status = IdeaStatus.TRASHED)
     }
+
+    override fun purge(id: IdeaId) {
+        ideas.remove(id)
+    }
 }
 
 class InMemoryDraftRepository : DraftRepository {
@@ -57,6 +63,8 @@ class InMemoryDraftRepository : DraftRepository {
 
     override fun latestDraft(mode: CaptureMode): Draft? =
         drafts.values.filter { it.mode == mode }.maxByOrNull { it.updatedAtEpochMs }
+
+    override fun listDrafts(): List<Draft> = drafts.values.toList()
 
     override fun deleteDraft(id: String) {
         drafts.remove(id)

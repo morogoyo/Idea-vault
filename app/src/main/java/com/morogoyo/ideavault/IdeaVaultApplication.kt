@@ -14,6 +14,8 @@ class IdeaVaultApplication : Application() {
         super.onCreate()
         session = VaultSession(this)
         WidgetLockRefresh.register(this)
+        // Snapshot crash leftovers before any Activity can start a new recording.
+        session.snapshotStartupLeftovers()
         // Remove leftover plaintext playback files immediately. Capture drafts are
         // salvaged into the encrypted store, then deleted, once the store opens.
         PlaintextAudioCleanup.sweepPlayback(cacheDir)

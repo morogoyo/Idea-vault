@@ -1,6 +1,8 @@
 package com.morogoyo.ideavault
 
 import com.morogoyo.ideavault.capture.PlaintextAudioCleanup
+import com.morogoyo.ideavault.capture.VoicePauseHandoff
+import com.morogoyo.ideavault.capture.VoiceSalvagePolicy
 import com.morogoyo.ideavault.core.crypto.AesGcm
 import com.morogoyo.ideavault.core.crypto.SoftwareKeyWrapper
 import com.morogoyo.ideavault.data.EncryptedFileBlobStore
@@ -60,5 +62,40 @@ class Sprint1ReviewFixTest {
         assertFalse(store.contains(hash))
         assertFalse(File(dir, "${hash.sha256}.blob").exists())
         assertFalse(File(dir, "${hash.sha256}.key").exists())
+    }
+
+    @Test
+    fun salvageSkipsActiveAndCurrentProcessRecordings() {
+        val dir = Files.createTempDirectory("idea-vault-salvage").toFile()
+        val leftover = File(dir, "draft-old.m4a").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+            setLastModified(1_000L)
+        }
+        val live = File(dir, "draft-live.m4a").apply {
+            writeBytes(byteArrayOf(4, 5, 6))
+            setLastModified(System.currentTimeMillis())
+        }
+        val snapshot = setOf(leftover.absolutePath)
+        assertTrue(VoiceSalvagePolicy.shouldSalvage(leftover, snapshot, activeRecordingPath = null))
+        assertFalse(VoiceSalvagePolicy.shouldSalvage(live, snapshot, activeRecordingPath = null))
+        assertFalse(
+            VoiceSalvagePolicy.shouldSalvage(
+                leftover,
+                snapshot,
+                activeRecordingPath = leftover.absolutePath,
+            ),
+        )
+    }
+
+    @Test
+    fun pauseHandoffClearsActiveHandleBeforeDestroyCanCancel() {
+        val handoff = VoicePauseHandoff()
+        handoff.start("/tmp/draft-live.m4a")
+        assertTrue(handoff.destroyWouldCancelActiveRecording())
+        handoff.pauseAndCapture(byteArrayOf(1, 2, 3, 4))
+        assertFalse(handoff.recording)
+        assertTrue(handoff.activeHandle == null)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), handoff.capturedBytes)
+        assertFalse(handoff.destroyWouldCancelActiveRecording())
     }
 }

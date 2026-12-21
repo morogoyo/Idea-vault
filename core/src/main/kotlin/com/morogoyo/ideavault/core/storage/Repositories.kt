@@ -11,14 +11,17 @@ interface IdeaRepository {
     fun upsert(idea: Idea)
     fun get(id: IdeaId): Idea?
     fun listRecent(limit: Int = 200): List<Idea>
+    fun listIncludingDeleted(): List<Idea>
     fun search(query: String, limit: Int = 200): List<Idea>
     fun delete(id: IdeaId)
+    fun purge(id: IdeaId)
 }
 
 interface DraftRepository {
     fun saveDraft(draft: Draft)
     fun getDraft(id: String): Draft?
     fun latestDraft(mode: CaptureMode): Draft?
+    fun listDrafts(): List<Draft>
     fun deleteDraft(id: String)
 }
 

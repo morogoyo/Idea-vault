@@ -129,6 +129,7 @@ class DeleteIdeaUseCase(
     private val ideas: IdeaRepository,
     private val clock: Clock,
     private val blobs: BlobStore? = null,
+    private val drafts: DraftRepository? = null,
 ) {
     fun delete(id: IdeaId): Idea? {
         val existing = ideas.get(id) ?: return null
@@ -140,10 +141,27 @@ class DeleteIdeaUseCase(
             parentRevision = existing.revision,
         )
         ideas.upsert(trashed)
-        existing.audioBlob?.let { blobs?.delete(it) }
-        existing.inkBlob?.let { blobs?.delete(it) }
-        existing.inkPreviewBlob?.let { blobs?.delete(it) }
         return trashed
+    }
+
+    fun purge(id: IdeaId): Idea? {
+        val existing = ideas.get(id) ?: ideas.listIncludingDeleted().firstOrNull { it.id == id } ?: return null
+        ideas.purge(id)
+        pruneUnreferenced(existing.audioBlob)
+        pruneUnreferenced(existing.inkBlob)
+        pruneUnreferenced(existing.inkPreviewBlob)
+        return existing
+    }
+
+    private fun pruneUnreferenced(hash: com.morogoyo.ideavault.core.BlobHash?) {
+        if (hash == null || blobs == null) return
+        val stillUsedByIdea = ideas.listIncludingDeleted().any { idea ->
+            idea.audioBlob == hash || idea.inkBlob == hash || idea.inkPreviewBlob == hash
+        }
+        val stillUsedByDraft = drafts?.listDrafts()?.any { it.audioBlob == hash } == true
+        if (!stillUsedByIdea && !stillUsedByDraft) {
+            blobs.delete(hash)
+        }
     }
 }
 
