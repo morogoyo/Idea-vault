@@ -17,6 +17,8 @@ interface IdeaRepository {
     fun listIncludingDeleted(): List<Idea>
     fun search(query: String, limit: Int = 200): List<Idea>
     fun listByProject(projectId: ProjectId?, limit: Int = 200): List<Idea>
+    fun countByProject(): Map<ProjectId, Int> =
+        listRecent(Int.MAX_VALUE).mapNotNull { it.projectId }.groupingBy { it }.eachCount()
     fun delete(id: IdeaId)
     fun purge(id: IdeaId)
 }

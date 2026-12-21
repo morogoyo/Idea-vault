@@ -3,6 +3,8 @@ package com.morogoyo.ideavault.core
 import com.morogoyo.ideavault.core.project.ProjectSuggestionEngine
 import com.morogoyo.ideavault.core.prompt.PromptFrequency
 import com.morogoyo.ideavault.core.prompt.PromptScheduler
+import com.morogoyo.ideavault.core.prompt.PromptSurfacePaths
+import com.morogoyo.ideavault.core.storage.VaultSettingsKeys
 import com.morogoyo.ideavault.core.storage.InMemoryIdeaRepository
 import com.morogoyo.ideavault.core.storage.InMemoryProjectRepository
 import com.morogoyo.ideavault.core.storage.InMemoryPromptRepository
@@ -231,6 +233,16 @@ class Sprint2ProjectPromptTest {
     }
 
     @Test
+    fun librarySurfaceRecordsOnceAndHonorsDailyCapAndMaxShown() {
+        assertSurfacePathRecordsLimits { useCases -> PromptSurfacePaths.library(useCases) }
+    }
+
+    @Test
+    fun widgetLoaderSurfaceRecordsOnceAndHonorsDailyCapAndMaxShown() {
+        assertSurfacePathRecordsLimits { useCases -> PromptSurfacePaths.widgetLoader(useCases) }
+    }
+
+    @Test
     fun keywordEngineIgnoresArchivedProjects() {
         val engine = ProjectSuggestionEngine()
         val idea = sampleIdea("k1", typed = "office client meeting")
@@ -238,6 +250,70 @@ class Sprint2ProjectPromptTest {
         val personal = Project(ProjectId("personal"), "Personal")
         val suggestion = engine.suggest(idea, listOf(archivedWork, personal))
         assertTrue(suggestion == null || suggestion.projectId != "work")
+    }
+
+    private fun assertSurfacePathRecordsLimits(surface: (PromptUseCases) -> Prompt?) {
+        val ideas = InMemoryIdeaRepository()
+        val prompts = InMemoryPromptRepository()
+        val settings = InMemorySettingsRepository()
+        val first = sampleIdea("surf-1", typed = "untitled one", createdAt = clock.nowEpochMs())
+        ideas.upsert(first)
+        val useCases = PromptUseCases(prompts, ideas, settings, PromptScheduler(clock, ids), clock)
+        useCases.enqueueAfterCapture(first)
+        clock.now = first.createdAtEpochMs + PromptFrequency.MIN_AGE_AFTER_CAPTURE_MS + 1
+
+        val shown = surface(useCases)
+        assertNotNull(shown)
+        assertEquals(1, prompts.get(shown!!.id)!!.shownCount)
+        assertEquals("1", settings.get(VaultSettingsKeys.PROMPTS_SURFACED_COUNT))
+
+        val again = surface(useCases)
+        assertEquals(shown.id, again!!.id)
+        assertEquals(1, prompts.get(shown.id)!!.shownCount)
+        assertEquals("1", settings.get(VaultSettingsKeys.PROMPTS_SURFACED_COUNT))
+
+        clock.now += PromptFrequency.MIN_RESHOW_GAP_MS + 1
+        val secondShow = surface(useCases)
+        assertEquals(shown.id, secondShow!!.id)
+        assertEquals(2, prompts.get(shown.id)!!.shownCount)
+
+        clock.now += PromptFrequency.MIN_RESHOW_GAP_MS + 1
+        val thirdShow = surface(useCases)
+        assertEquals(shown.id, thirdShow!!.id)
+        assertEquals(3, prompts.get(shown.id)!!.shownCount)
+
+        clock.now += PromptFrequency.MIN_RESHOW_GAP_MS + 1
+        assertNull(surface(useCases))
+
+        val capIdeas = InMemoryIdeaRepository()
+        val capPrompts = InMemoryPromptRepository()
+        val capSettings = InMemorySettingsRepository()
+        val capClock = MutableClock(5_000_000L)
+        val capIds = SequentialIds()
+        val capUseCases = PromptUseCases(capPrompts, capIdeas, capSettings, PromptScheduler(capClock, capIds), capClock)
+        repeat(4) { index ->
+            val idea = Idea(
+                id = IdeaId("cap-$index"),
+                createdAtEpochMs = capClock.nowEpochMs(),
+                updatedAtEpochMs = capClock.nowEpochMs(),
+                mode = CaptureMode.TEXT,
+                typedText = "untitled cap $index",
+                deviceId = device,
+            )
+            capIdeas.upsert(idea)
+            capUseCases.enqueueAfterCapture(idea)
+        }
+        capClock.now += PromptFrequency.MIN_AGE_AFTER_CAPTURE_MS + 1
+        val surfacedIds = mutableSetOf<String>()
+        repeat(3) {
+            val prompt = surface(capUseCases)
+            assertNotNull(prompt)
+            surfacedIds += prompt!!.id
+            capUseCases.dismiss(prompt.id)
+        }
+        assertEquals(3, surfacedIds.size)
+        assertEquals("3", capSettings.get(VaultSettingsKeys.PROMPTS_SURFACED_COUNT))
+        assertNull(surface(capUseCases))
     }
 
     private fun sampleIdea(

@@ -98,7 +98,7 @@ fun LibraryScreen(
                 ideas = filtered
                 projects = session.listProjects().active()
                 allProjects = session.listProjects().all()
-                prompt = session.prompts().peekVisible()
+                prompt = com.morogoyo.ideavault.core.prompt.PromptSurfacePaths.library(session.prompts())
                 if (selectedId != null && filtered.none { it.id == selectedId } && initialIdeaId == null) {
                     selectedIdValue = filtered.firstOrNull()?.id?.value
                 }

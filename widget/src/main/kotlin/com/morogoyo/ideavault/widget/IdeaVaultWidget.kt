@@ -43,7 +43,7 @@ class IdeaVaultWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val locked = isDeviceLocked(context)
+        val locked = WidgetLockRefresh.lockedForRender(isDeviceLocked(context))
         // Locked renders skip idea data entirely (D6 / A16 / E-20).
         val snapshot = if (WidgetPrivacyPolicy.mayReadEncryptedStore(locked)) {
             WidgetContentBridge.loadUnlocked(context)

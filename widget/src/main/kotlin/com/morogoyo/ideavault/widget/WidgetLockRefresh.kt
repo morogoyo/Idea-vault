@@ -20,16 +20,28 @@ object WidgetLockRefresh {
     @Volatile
     private var registered = false
 
+    @Volatile
+    var forceLocked: Boolean = false
+        private set
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_USER_PRESENT,
-                Intent.ACTION_SCREEN_OFF,
-                Intent.ACTION_SCREEN_ON,
-                -> refreshAll(context.applicationContext)
+                Intent.ACTION_SCREEN_OFF -> {
+                    forceLocked = true
+                    refreshAll(context.applicationContext)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    forceLocked = false
+                    refreshAll(context.applicationContext)
+                }
+                Intent.ACTION_SCREEN_ON -> refreshAll(context.applicationContext)
             }
         }
     }
+
+    fun lockedForRender(keyguardLocked: Boolean): Boolean =
+        WidgetLockPolicy.isLocked(keyguardLocked = keyguardLocked, forceLocked = forceLocked)
 
     fun register(context: Context) {
         if (registered) return

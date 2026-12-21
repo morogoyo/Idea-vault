@@ -42,7 +42,7 @@ class ProjectSuggestionEngine {
 
     private fun score(project: Project, haystack: String, recencyIndex: Int?): Double {
         val tokens = tokensFor(project)
-        val hits = tokens.count { token -> haystack.contains(token) }
+        val hits = tokens.count { token -> containsWord(haystack, token) }
         if (hits == 0 && recencyIndex == null) return 0.0
         val keywordScore = if (tokens.isEmpty()) 0.0 else hits.toDouble() / tokens.size.toDouble()
         val recencyBoost = when (recencyIndex) {
@@ -53,6 +53,11 @@ class ProjectSuggestionEngine {
         }
         val combined = keywordScore + recencyBoost
         return if (hits == 0 && recencyBoost < 0.25) 0.0 else combined
+    }
+
+    private fun containsWord(haystack: String, token: String): Boolean {
+        val pattern = Regex("(?:^|[^\\p{L}\\p{N}])${Regex.escape(token)}(?:$|[^\\p{L}\\p{N}])")
+        return pattern.containsMatchIn(haystack)
     }
 
     private fun tokensFor(project: Project): List<String> {

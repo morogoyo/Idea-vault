@@ -102,6 +102,27 @@ class WidgetStateMapperTest {
     }
 
     @Test
+    fun screenOffForceLockedRendersCaptureOnlyBeforeKeyguardFlips() {
+        val locked = WidgetLockPolicy.isLocked(keyguardLocked = false, forceLocked = true)
+        assertTrue(locked)
+        val model = WidgetStateMapper.map(
+            560,
+            380,
+            locked = locked,
+            recentIdeas = recent,
+            prompt = prompt,
+            projectChips = chips,
+        )
+        assertTrue(model.locked)
+        assertTrue(model.showCaptureControls)
+        assertFalse(model.showIdeaPreviews)
+        assertTrue(model.previews.isEmpty())
+        assertFalse(model.showPrompt)
+        assertTrue(model.projectChips.isEmpty())
+        assertFalse(WidgetPrivacyPolicy.mayReadEncryptedStore(locked))
+    }
+
+    @Test
     fun widgetSourcesNeverKeepAPlaintextRecentIdeasCache() {
         val roots = listOf(
             File("src/main"),

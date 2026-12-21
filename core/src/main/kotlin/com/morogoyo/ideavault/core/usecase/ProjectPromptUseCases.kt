@@ -178,6 +178,7 @@ class PromptUseCases(
 
     fun peekVisible(): Prompt? {
         val now = clock.nowEpochMs()
+        currentlySurfaced(now)?.let { return it }
         val ideaMap = ideas.listRecent(Int.MAX_VALUE).associateBy { it.id }
         return scheduler.nextVisible(
             prompts = prompts.listAll(),
@@ -188,13 +189,48 @@ class PromptUseCases(
         )
     }
 
-    fun nextVisible(): Prompt? {
-        val next = peekVisible() ?: return null
+    /**
+     * Records one surface for the current prompt. Repeated Library reloads and
+     * Glance renders reuse the already-counted prompt instead of incrementing.
+     */
+    fun displayVisible(): Prompt? {
+        if (!promptsEnabled()) return null
         val now = clock.nowEpochMs()
+        currentlySurfaced(now)?.let { return it }
+        return nextVisible()
+    }
+
+    fun nextVisible(): Prompt? {
+        val now = clock.nowEpochMs()
+        currentlySurfaced(now)?.let { return it }
+        val ideaMap = ideas.listRecent(Int.MAX_VALUE).associateBy { it.id }
+        val next = scheduler.nextVisible(
+            prompts = prompts.listAll(),
+            ideas = ideaMap,
+            nowEpochMs = now,
+            promptsEnabled = promptsEnabled(),
+            surfacedToday = surfacedToday(now),
+        ) ?: return null
         val shown = scheduler.markShown(next, now)
         prompts.upsert(shown)
         recordSurface(now)
         return shown
+    }
+
+    private fun currentlySurfaced(now: Long): Prompt? {
+        if (!promptsEnabled()) return null
+        return prompts.listAll().firstOrNull { prompt ->
+            val lastShown = prompt.lastShownAtEpochMs ?: return@firstOrNull false
+            if (now >= lastShown + PromptFrequency.MIN_RESHOW_GAP_MS) return@firstOrNull false
+            val idea = ideas.get(prompt.ideaId)
+            if (idea == null || idea.deleted) return@firstOrNull false
+            when (prompt.state) {
+                com.morogoyo.ideavault.core.PromptState.OPEN -> true
+                com.morogoyo.ideavault.core.PromptState.SNOOZED ->
+                    prompt.snoozeUntilEpochMs == Long.MAX_VALUE
+                else -> false
+            }
+        }
     }
 
     fun enrich(promptId: String, answer: String): Prompt? {
