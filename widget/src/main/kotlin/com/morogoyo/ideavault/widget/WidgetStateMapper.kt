@@ -11,6 +11,26 @@ data class WidgetIdeaPreview(
     val snippet: String,
 )
 
+data class WidgetPromptPreview(
+    val promptId: String,
+    val ideaId: String,
+    val question: String,
+)
+
+data class WidgetProjectChip(
+    val projectId: String,
+    val name: String,
+    val ideaCount: Int,
+)
+
+data class WidgetUnlockedSnapshot(
+    val recentIdeas: List<WidgetIdeaPreview> = emptyList(),
+    val prompt: WidgetPromptPreview? = null,
+    val projectChips: List<WidgetProjectChip> = emptyList(),
+    val storeAvailable: Boolean = true,
+    val vaultOpened: Boolean = true,
+)
+
 data class WidgetRenderModel(
     val bucket: WidgetSizeBucket,
     val locked: Boolean,
@@ -20,6 +40,12 @@ data class WidgetRenderModel(
     val lockedMessage: String?,
     val minTouchTargetDp: Int,
     val captureTouchTargetDp: Int,
+    val showPrompt: Boolean = false,
+    val prompt: WidgetPromptPreview? = null,
+    val projectChips: List<WidgetProjectChip> = emptyList(),
+    val emptyMessage: String? = null,
+    val storeErrorMessage: String? = null,
+    val preOnboarding: Boolean = false,
 )
 
 /**
@@ -59,6 +85,10 @@ object WidgetStateMapper {
         heightDp: Int,
         locked: Boolean,
         recentIdeas: List<WidgetIdeaPreview>,
+        prompt: WidgetPromptPreview? = null,
+        projectChips: List<WidgetProjectChip> = emptyList(),
+        storeAvailable: Boolean = true,
+        vaultOpened: Boolean = true,
     ): WidgetRenderModel {
         val bucket = bucketFor(widthDp, heightDp)
         if (locked) {
@@ -71,6 +101,12 @@ object WidgetStateMapper {
                 lockedMessage = "Capture only while locked",
                 minTouchTargetDp = MIN_TOUCH_TARGET_DP,
                 captureTouchTargetDp = CAPTURE_TOUCH_TARGET_DP,
+                showPrompt = false,
+                prompt = null,
+                projectChips = emptyList(),
+                emptyMessage = null,
+                storeErrorMessage = null,
+                preOnboarding = false,
             )
         }
         val previewLimit = when (bucket) {
@@ -78,7 +114,19 @@ object WidgetStateMapper {
             WidgetSizeBucket.MEDIUM -> 5
             WidgetSizeBucket.LARGE -> 6
         }
-        val previews = recentIdeas.take(previewLimit)
+        val previews = if (storeAvailable) recentIdeas.take(previewLimit) else emptyList()
+        val showPrompt = bucket == WidgetSizeBucket.LARGE && prompt != null && storeAvailable
+        val chips = if (bucket == WidgetSizeBucket.LARGE && storeAvailable && prompt == null) {
+            projectChips
+        } else {
+            emptyList()
+        }
+        val emptyMessage = when {
+            previewLimit == 0 -> null
+            !storeAvailable -> null
+            previews.isEmpty() -> "No ideas yet — tap a button above to capture one."
+            else -> null
+        }
         return WidgetRenderModel(
             bucket = bucket,
             locked = false,
@@ -88,6 +136,26 @@ object WidgetStateMapper {
             lockedMessage = null,
             minTouchTargetDp = MIN_TOUCH_TARGET_DP,
             captureTouchTargetDp = CAPTURE_TOUCH_TARGET_DP,
+            showPrompt = showPrompt,
+            prompt = if (showPrompt) prompt else null,
+            projectChips = chips,
+            emptyMessage = emptyMessage,
+            storeErrorMessage = if (!storeAvailable && previewLimit > 0) "Can't load recent ideas" else null,
+            preOnboarding = !vaultOpened,
         )
     }
+}
+
+/**
+ * Locked renders must not read the encrypted store or any plaintext cache.
+ */
+object WidgetPrivacyPolicy {
+    fun mayReadEncryptedStore(locked: Boolean): Boolean = !locked
+
+    fun forbiddenPlaintextCacheTokens(): List<String> = listOf(
+        "SharedPreferences",
+        "PreferenceDataStore",
+        "PreferencesGlanceStateDefinition",
+        "DataStore",
+    )
 }

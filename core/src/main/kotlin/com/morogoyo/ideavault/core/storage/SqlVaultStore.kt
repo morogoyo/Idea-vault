@@ -95,6 +95,33 @@ class SqlVaultStore(
     override fun listIncludingDeleted(): List<Idea> =
         engine.query("SELECT * FROM ideas ORDER BY updated_at DESC").map { it.toIdea() }
 
+    override fun listByProject(projectId: ProjectId?, limit: Int): List<Idea> {
+        require(limit >= 0) { "limit must be >= 0" }
+        return if (projectId == null) {
+            engine.query(
+                "SELECT * FROM ideas WHERE deleted = 0 AND (project_id IS NULL OR project_id = '') ORDER BY updated_at DESC LIMIT ?",
+                listOf(limit),
+            ).map { it.toIdea() }
+        } else {
+            engine.query(
+                "SELECT * FROM ideas WHERE deleted = 0 AND project_id = ? ORDER BY updated_at DESC LIMIT ?",
+                listOf(projectId.value, limit),
+            ).map { it.toIdea() }
+        }
+    }
+
+    override fun countByProject(): Map<ProjectId, Int> =
+        engine.query(
+            """
+            SELECT project_id, COUNT(*) AS idea_count
+            FROM ideas
+            WHERE deleted = 0 AND project_id IS NOT NULL AND project_id != ''
+            GROUP BY project_id
+            """.trimIndent(),
+        ).associate { row ->
+            ProjectId(row["project_id"].toString()) to ((row["idea_count"] as? Number)?.toInt() ?: 0)
+        }
+
     override fun search(query: String, limit: Int): List<Idea> {
         require(limit >= 0) { "limit must be >= 0" }
         val match = FtsQuery.matchExpression(query)

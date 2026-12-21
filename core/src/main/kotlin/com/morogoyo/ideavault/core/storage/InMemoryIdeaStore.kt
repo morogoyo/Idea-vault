@@ -6,7 +6,7 @@ import com.morogoyo.ideavault.core.IdeaId
 class InMemoryIdeaStore : IdeaStore {
     private val ideas = linkedMapOf<IdeaId, Idea>()
 
-    override fun schema(): SchemaDescriptor = SchemaDescriptor()
+    override fun schema(): SchemaDescriptor = SchemaDescriptor(version = SchemaVersion.CURRENT)
 
     override fun upsert(idea: Idea) {
         ideas[idea.id] = idea

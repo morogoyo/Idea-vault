@@ -69,10 +69,75 @@ object LocalSchema {
         "CREATE INDEX IF NOT EXISTS drafts_mode_updated ON drafts(mode, updated_at DESC)",
     )
 
+    val v2Statements: List<String> = listOf(
+        """
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          archived INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS prompts (
+          id TEXT PRIMARY KEY NOT NULL,
+          idea_id TEXT NOT NULL,
+          type TEXT NOT NULL,
+          question TEXT NOT NULL,
+          state TEXT NOT NULL,
+          snooze_until INTEGER,
+          answer TEXT,
+          shown_count INTEGER NOT NULL DEFAULT 0,
+          last_shown_at INTEGER,
+          created_at INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS suggestion_dismissals (
+          idea_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          PRIMARY KEY (idea_id, project_id)
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+          key TEXT PRIMARY KEY NOT NULL,
+          value TEXT NOT NULL
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS ideas_project_id ON ideas(project_id)",
+        "CREATE INDEX IF NOT EXISTS prompts_idea_id ON prompts(idea_id)",
+        "CREATE INDEX IF NOT EXISTS prompts_state ON prompts(state)",
+        """
+        INSERT OR IGNORE INTO projects (id, name, archived, created_at, updated_at)
+        VALUES ('work', 'Work', 0, 0, 0)
+        """.trimIndent(),
+        """
+        INSERT OR IGNORE INTO projects (id, name, archived, created_at, updated_at)
+        VALUES ('personal', 'Personal', 0, 0, 0)
+        """.trimIndent(),
+        """
+        INSERT OR IGNORE INTO projects (id, name, archived, created_at, updated_at)
+        VALUES ('side-projects', 'Side Projects', 0, 0, 0)
+        """.trimIndent(),
+        """
+        INSERT OR IGNORE INTO settings (key, value) VALUES ('prompts_enabled', 'true')
+        """.trimIndent(),
+    )
+
+    val v1ToV2: Migration = Migration(
+        from = 1,
+        to = 2,
+        statements = v2Statements,
+    )
+
     fun applyV1(engine: SqlEngine) {
         v1Statements.forEach { engine.execute(it) }
         engine.setUserVersion(1)
     }
+
+    fun defaultMigrations(): List<Migration> = listOf(v1ToV2)
 }
 
 data class Migration(
@@ -98,7 +163,7 @@ interface SnapshotStore {
 class SchemaMigrator(
     private val engine: SqlEngine,
     private val snapshots: SnapshotStore,
-    private val migrations: List<Migration> = emptyList(),
+    private val migrations: List<Migration> = LocalSchema.defaultMigrations(),
 ) {
     fun migrateTo(targetVersion: Int) {
         val current = engine.userVersion()

@@ -10,7 +10,11 @@ import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.LocalSize
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
@@ -39,19 +43,24 @@ class IdeaVaultWidget : GlanceAppWidget() {
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val locked = WidgetLockRefresh.lockedForRender(isDeviceLocked(context))
+        // Locked renders skip idea data entirely (D6 / A16 / E-20).
+        val snapshot = if (WidgetPrivacyPolicy.mayReadEncryptedStore(locked)) {
+            WidgetContentBridge.loadUnlocked(context)
+        } else {
+            WidgetUnlockedSnapshot()
+        }
         provideContent {
-            // Re-read lock state on every render. Android 8+ does not deliver
-            // USER_PRESENT / SCREEN_OFF / SCREEN_ON to manifest receivers.
-            val locked = isDeviceLocked(context)
-            // Sprint 0 has no encrypted idea store yet, so unlocked renders also have no previews.
-            // Locked renders still skip idea data entirely (D6 / A16).
-            val recent = if (locked) emptyList() else emptyList<WidgetIdeaPreview>()
             val size = LocalSize.current
             val model = WidgetStateMapper.map(
                 widthDp = size.width.value.toInt(),
                 heightDp = size.height.value.toInt(),
                 locked = locked,
-                recentIdeas = recent,
+                recentIdeas = if (locked) emptyList() else snapshot.recentIdeas,
+                prompt = if (locked) null else snapshot.prompt,
+                projectChips = if (locked) emptyList() else snapshot.projectChips,
+                storeAvailable = locked || snapshot.storeAvailable,
+                vaultOpened = locked || snapshot.vaultOpened,
             )
             IdeaVaultWidgetContent(model)
         }
@@ -96,22 +105,99 @@ private fun IdeaVaultWidgetContent(model: WidgetRenderModel) {
         CaptureButtons(model)
         if (!model.locked && model.showIdeaPreviews) {
             Spacer(modifier = GlanceModifier.height(8.dp))
-            if (model.previews.isEmpty()) {
-                Text(
-                    text = "No ideas yet — tap a button above to capture one.",
+            when {
+                model.storeErrorMessage != null -> Text(
+                    text = model.storeErrorMessage,
                     style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
                 )
-            } else {
-                model.previews.forEach { preview ->
+                model.previews.isEmpty() -> Text(
+                    text = model.emptyMessage ?: "No ideas yet — tap a button above to capture one.",
+                    style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
+                )
+                else -> model.previews.forEach { preview ->
                     Text(
                         text = preview.snippet,
                         modifier = GlanceModifier
                             .fillMaxWidth()
-                            .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp),
+                            .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                            .clickable(openIdeaAction(preview.ideaId)),
                         style = TextStyle(color = ColorProvider(Color(0xFF1B1C22))),
                     )
                 }
             }
+        }
+        if (!model.locked && model.showPrompt && model.prompt != null) {
+            Spacer(modifier = GlanceModifier.height(8.dp))
+            PromptCard(model.prompt)
+        } else if (!model.locked && model.projectChips.isNotEmpty()) {
+            Spacer(modifier = GlanceModifier.height(8.dp))
+            Row(modifier = GlanceModifier.fillMaxWidth()) {
+                model.projectChips.take(3).forEach { chip ->
+                    Text(
+                        text = "${chip.name} · ${chip.ideaCount}",
+                        modifier = GlanceModifier
+                            .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                            .padding(end = 8.dp)
+                            .clickable(openAppAction()),
+                        style = TextStyle(color = ColorProvider(Color(0xFF1A2659))),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptCard(prompt: WidgetPromptPreview) {
+    Column(modifier = GlanceModifier.fillMaxWidth()) {
+        Text(
+            text = prompt.question,
+            style = TextStyle(color = ColorProvider(Color(0xFF1B1C22))),
+        )
+        Row {
+            Text(
+                text = "Enrich",
+                modifier = GlanceModifier
+                    .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                    .padding(end = 8.dp)
+                    .clickable(openIdeaAction(prompt.ideaId)),
+                style = TextStyle(color = ColorProvider(Color(0xFF1A2659))),
+            )
+            Text(
+                text = "Skip",
+                modifier = GlanceModifier
+                    .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                    .padding(end = 8.dp)
+                    .clickable(
+                        actionRunCallback<PromptSkipAction>(
+                            actionParametersOf(PROMPT_ID_KEY to prompt.promptId),
+                        ),
+                    ),
+                style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
+            )
+            Text(
+                text = "Snooze",
+                modifier = GlanceModifier
+                    .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                    .padding(end = 8.dp)
+                    .clickable(
+                        actionRunCallback<PromptSnoozeAction>(
+                            actionParametersOf(PROMPT_ID_KEY to prompt.promptId),
+                        ),
+                    ),
+                style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
+            )
+            Text(
+                text = "Dismiss",
+                modifier = GlanceModifier
+                    .height(WidgetStateMapper.MIN_TOUCH_TARGET_DP.dp)
+                    .clickable(
+                        actionRunCallback<PromptDismissAction>(
+                            actionParametersOf(PROMPT_ID_KEY to prompt.promptId),
+                        ),
+                    ),
+                style = TextStyle(color = ColorProvider(Color(0xFF45464F))),
+            )
         }
     }
 }
@@ -166,7 +252,64 @@ private fun openAppAction() = actionStartActivity(
     },
 )
 
+private fun openIdeaAction(ideaId: String) = actionStartActivity(
+    Intent().apply {
+        setClassName(CAPTURE_PACKAGE, MAIN_ACTIVITY)
+        putExtra(EXTRA_IDEA_ID, ideaId)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    },
+)
+
+class PromptSkipAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        WidgetPromptActions.skip(context, parameters[PROMPT_ID_KEY])
+        IdeaVaultWidget().update(context, glanceId)
+    }
+}
+
+class PromptSnoozeAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        WidgetPromptActions.snooze(context, parameters[PROMPT_ID_KEY])
+        IdeaVaultWidget().update(context, glanceId)
+    }
+}
+
+class PromptDismissAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        WidgetPromptActions.dismiss(context, parameters[PROMPT_ID_KEY])
+        IdeaVaultWidget().update(context, glanceId)
+    }
+}
+
+object WidgetPromptActions {
+    @Volatile
+    var handler: WidgetPromptHandler? = null
+
+    fun skip(context: Context, promptId: String?) {
+        if (promptId.isNullOrBlank()) return
+        handler?.skip(context, promptId)
+    }
+
+    fun snooze(context: Context, promptId: String?) {
+        if (promptId.isNullOrBlank()) return
+        handler?.snooze(context, promptId)
+    }
+
+    fun dismiss(context: Context, promptId: String?) {
+        if (promptId.isNullOrBlank()) return
+        handler?.dismiss(context, promptId)
+    }
+}
+
+interface WidgetPromptHandler {
+    fun skip(context: Context, promptId: String)
+    fun snooze(context: Context, promptId: String)
+    fun dismiss(context: Context, promptId: String)
+}
+
 internal const val CAPTURE_PACKAGE = "com.morogoyo.ideavault"
 internal const val CAPTURE_ACTIVITY = "com.morogoyo.ideavault.capture.CaptureActivity"
 internal const val MAIN_ACTIVITY = "com.morogoyo.ideavault.MainActivity"
 internal const val EXTRA_CAPTURE_MODE = "capture_mode"
+internal const val EXTRA_IDEA_ID = "idea_id"
+internal val PROMPT_ID_KEY = ActionParameters.Key<String>("prompt_id")

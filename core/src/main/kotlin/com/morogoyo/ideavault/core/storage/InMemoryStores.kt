@@ -8,6 +8,9 @@ import com.morogoyo.ideavault.core.Draft
 import com.morogoyo.ideavault.core.Idea
 import com.morogoyo.ideavault.core.IdeaId
 import com.morogoyo.ideavault.core.IdeaStatus
+import com.morogoyo.ideavault.core.Project
+import com.morogoyo.ideavault.core.ProjectId
+import com.morogoyo.ideavault.core.Prompt
 
 class InMemoryIdeaRepository : IdeaRepository {
     private val ideas = linkedMapOf<IdeaId, Idea>()
@@ -38,6 +41,15 @@ class InMemoryIdeaRepository : IdeaRepository {
             .filter { idea ->
                 val haystack = idea.searchableText().lowercase()
                 tokens.all { haystack.contains(it) }
+            }
+            .take(limit)
+    }
+
+    override fun listByProject(projectId: ProjectId?, limit: Int): List<Idea> {
+        require(limit >= 0) { "limit must be >= 0" }
+        return listRecent(Int.MAX_VALUE)
+            .filter { idea ->
+                if (projectId == null) idea.projectId == null else idea.projectId == projectId
             }
             .take(limit)
     }
@@ -118,5 +130,60 @@ class InMemoryTranscriptionQueue : TranscriptionQueue {
 
     override fun remove(ideaId: IdeaId) {
         items.remove(ideaId)
+    }
+}
+
+class InMemoryProjectRepository : ProjectRepository {
+    private val projects = linkedMapOf<ProjectId, Project>()
+
+    override fun upsert(project: Project) {
+        projects[project.id] = project
+    }
+
+    override fun get(id: ProjectId): Project? = projects[id]
+
+    override fun listActive(): List<Project> =
+        projects.values.filter { !it.archived }.sortedBy { it.name.lowercase() }
+
+    override fun listAll(): List<Project> =
+        projects.values.sortedBy { it.name.lowercase() }
+}
+
+class InMemoryPromptRepository : PromptRepository {
+    private val prompts = linkedMapOf<String, Prompt>()
+
+    override fun upsert(prompt: Prompt) {
+        prompts[prompt.id] = prompt
+    }
+
+    override fun get(id: String): Prompt? = prompts[id]
+
+    override fun listAll(): List<Prompt> = prompts.values.toList()
+
+    override fun listForIdea(ideaId: IdeaId): List<Prompt> =
+        prompts.values.filter { it.ideaId == ideaId }
+}
+
+class InMemorySuggestionDismissalRepository : SuggestionDismissalRepository {
+    private val dismissed = linkedMapOf<Pair<String, String>, Unit>()
+
+    override fun dismiss(ideaId: IdeaId, projectId: ProjectId) {
+        dismissed[ideaId.value to projectId.value] = Unit
+    }
+
+    override fun isDismissed(ideaId: IdeaId, projectId: ProjectId): Boolean =
+        (ideaId.value to projectId.value) in dismissed
+
+    override fun dismissedFor(ideaId: IdeaId): Set<ProjectId> =
+        dismissed.keys.filter { it.first == ideaId.value }.map { ProjectId(it.second) }.toSet()
+}
+
+class InMemorySettingsRepository : SettingsRepository {
+    private val values = linkedMapOf<String, String>()
+
+    override fun get(key: String): String? = values[key]
+
+    override fun put(key: String, value: String) {
+        values[key] = value
     }
 }

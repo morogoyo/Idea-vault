@@ -2,17 +2,28 @@ package com.morogoyo.ideavault.data
 
 import android.content.Context
 import com.morogoyo.ideavault.core.Clock
+import com.morogoyo.ideavault.core.Idea
 import com.morogoyo.ideavault.core.SystemClock
 import com.morogoyo.ideavault.core.UuidIdGenerator
 import com.morogoyo.ideavault.core.ai.OfflineSpeechToText
 import com.morogoyo.ideavault.core.ai.SpeechToTextProvider
 import com.morogoyo.ideavault.core.ai.UnavailableHandwritingOcr
+import com.morogoyo.ideavault.core.prompt.PromptScheduler
+import com.morogoyo.ideavault.core.usecase.AfterCaptureUseCase
+import com.morogoyo.ideavault.core.usecase.ArchiveProjectUseCase
+import com.morogoyo.ideavault.core.usecase.AssignProjectUseCase
 import com.morogoyo.ideavault.core.usecase.CreateIdeaUseCase
+import com.morogoyo.ideavault.core.usecase.CreateProjectUseCase
 import com.morogoyo.ideavault.core.usecase.DeleteIdeaUseCase
 import com.morogoyo.ideavault.core.usecase.DraftUseCases
 import com.morogoyo.ideavault.core.usecase.EditIdeaUseCase
 import com.morogoyo.ideavault.core.usecase.ListIdeasUseCase
+import com.morogoyo.ideavault.core.usecase.ListProjectsUseCase
+import com.morogoyo.ideavault.core.usecase.PromptUseCases
+import com.morogoyo.ideavault.core.usecase.RenameProjectUseCase
 import com.morogoyo.ideavault.core.usecase.SearchIdeasUseCase
+import com.morogoyo.ideavault.core.usecase.SeedProjectsUseCase
+import com.morogoyo.ideavault.core.usecase.SuggestProjectUseCase
 import com.morogoyo.ideavault.core.usecase.TranscribeQueuedUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +75,7 @@ class VaultSession(
         database ?: withContext(Dispatchers.IO) {
             VaultDatabase.open(appContext).also {
                 database = it
+                SeedProjectsUseCase(it.projects, clock).seedIfEmpty()
                 _ready.value = true
                 salvagePlaintextAudioLocked(it)
             }
@@ -89,6 +101,40 @@ class VaultSession(
     suspend fun deleteIdea(): DeleteIdeaUseCase {
         val db = ensureOpen()
         return DeleteIdeaUseCase(db.store, clock, db.blobs, db.store)
+    }
+
+    suspend fun listProjects(): ListProjectsUseCase = ListProjectsUseCase(ensureOpen().projects)
+
+    suspend fun createProject(): CreateProjectUseCase =
+        CreateProjectUseCase(ensureOpen().projects, clock, UuidIdGenerator)
+
+    suspend fun renameProject(): RenameProjectUseCase = RenameProjectUseCase(ensureOpen().projects, clock)
+
+    suspend fun archiveProject(): ArchiveProjectUseCase = ArchiveProjectUseCase(ensureOpen().projects, clock)
+
+    suspend fun assignProject(): AssignProjectUseCase {
+        val db = ensureOpen()
+        return AssignProjectUseCase(db.store, db.projects, clock)
+    }
+
+    suspend fun suggestProject(): SuggestProjectUseCase {
+        val db = ensureOpen()
+        return SuggestProjectUseCase(db.store, db.projects, db.dismissals)
+    }
+
+    suspend fun prompts(): PromptUseCases {
+        val db = ensureOpen()
+        return PromptUseCases(
+            prompts = db.prompts,
+            ideas = db.store,
+            settings = db.settings,
+            scheduler = PromptScheduler(clock, UuidIdGenerator),
+            clock = clock,
+        )
+    }
+
+    suspend fun afterCapture(idea: Idea) {
+        AfterCaptureUseCase(prompts()).onSaved(idea)
     }
 
     fun appScope(): CoroutineScope = scope

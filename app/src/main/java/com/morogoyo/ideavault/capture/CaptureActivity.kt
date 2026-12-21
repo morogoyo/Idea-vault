@@ -72,6 +72,7 @@ class CaptureActivity : ComponentActivity() {
     private val recoveredDraftState = mutableStateOf<String?>(null)
     private val recoveredVoiceBytes = mutableStateOf<ByteArray?>(null)
     private lateinit var recorder: VoiceRecorder
+    private val voiceCheckpoint = VoiceCheckpointCoordinator()
     private val inkController = InkCanvasController()
     private val textState = mutableStateOf("")
     private val draftStatusState = mutableStateOf("")
@@ -160,10 +161,10 @@ class CaptureActivity : ComponentActivity() {
         super.onPause()
         checkpointVoiceRecording()
         val session = (application as IdeaVaultApplication).session
-        session.appScope().launch(Dispatchers.Main) {
+        voiceCheckpoint.start(session.appScope()) { token ->
             persistTextDraft(session)
             persistInkDraft(session)
-            persistVoiceDraft(session)
+            persistVoiceDraft(session, token)
         }
     }
 
@@ -183,7 +184,7 @@ class CaptureActivity : ComponentActivity() {
 
     private fun checkpointVoiceRecording() {
         if (modeState.value != CaptureModeExtra.VOICE || !recordingState.value) return
-        val audio = recorder.stop()
+        val (audio, _) = recorder.stopKeepingFile()
         recordingState.value = false
         if (audio.isNotEmpty()) {
             recoveredVoiceBytes.value = audio
@@ -239,18 +240,38 @@ class CaptureActivity : ComponentActivity() {
         draftStatusState.value = "Draft saved"
     }
 
-    private suspend fun persistVoiceDraft(session: com.morogoyo.ideavault.data.VaultSession) {
+    private suspend fun persistVoiceDraft(
+        session: com.morogoyo.ideavault.data.VaultSession,
+        token: Long = voiceCheckpoint.generation,
+    ) {
+        if (!voiceCheckpoint.isCurrent(token)) return
         if (modeState.value != CaptureModeExtra.VOICE) return
         if (!recordingState.value && recoveredVoiceBytes.value == null) return
         val audio = recoveredVoiceBytes.value ?: return
         if (audio.isEmpty()) return
-        session.drafts().autosaveVoice(VOICE_DRAFT_ID, audio)
+        val persisted = voiceCheckpoint.persistIfCurrent(
+            token = token,
+            write = {
+                VoiceTempFilePolicy.persistEncryptedThenDeleteTempSuspending(
+                    persistEncrypted = { session.drafts().autosaveVoice(VOICE_DRAFT_ID, audio) },
+                    deleteTemp = { recorder.deleteTempFile() },
+                )
+            },
+            undoIfStale = {
+                session.ensureOpen().store.deleteDraft(VOICE_DRAFT_ID)
+            },
+        )
+        if (!persisted) return
         recoveredDraftState.value = "Recovered an unfinished recording"
         draftStatusState.value = "Draft saved"
     }
 
     private suspend fun saveText(session: com.morogoyo.ideavault.data.VaultSession) {
+        voiceCheckpoint.invalidate()
         val result = session.createIdea().captureText(textState.value, TEXT_DRAFT_ID, session.ensureOpen().store)
+        if (result is SaveResult.Saved) {
+            session.afterCapture(result.idea)
+        }
         if (result is SaveResult.Saved || result is SaveResult.DiscardedEmpty) {
             finish()
         }
@@ -263,24 +284,40 @@ class CaptureActivity : ComponentActivity() {
             finish()
             return
         }
-        session.createIdea().captureInk(
+        voiceCheckpoint.invalidate()
+        val result = session.createIdea().captureInk(
             document = document,
             previewPng = inkController.previewPng(),
             draftId = INK_DRAFT_ID,
             drafts = session.ensureOpen().store,
         )
+        if (result is SaveResult.Saved) {
+            session.afterCapture(result.idea)
+        }
         finish()
     }
 
     private suspend fun saveVoice(session: com.morogoyo.ideavault.data.VaultSession) {
-        val audio = if (recordingState.value) recorder.stop() else recoveredVoiceBytes.value ?: ByteArray(0)
+        voiceCheckpoint.invalidate()
+        val audio = if (recordingState.value) {
+            recorder.stopKeepingFile().first
+        } else {
+            recoveredVoiceBytes.value ?: ByteArray(0)
+        }
         recordingState.value = false
         recoveredVoiceBytes.value = null
-        val result = session.createIdea().captureVoice(audio, VOICE_DRAFT_ID, session.ensureOpen().store)
-        if (result is SaveResult.Saved) {
-            session.transcribeQueued().processPending()
+        try {
+            val result = voiceCheckpoint.serialized {
+                session.createIdea().captureVoice(audio, VOICE_DRAFT_ID, session.ensureOpen().store)
+            }
+            if (result is SaveResult.Saved) {
+                session.afterCapture(result.idea)
+                session.transcribeQueued().processPending()
+            }
+            finish()
+        } finally {
+            recorder.deleteTempFile()
         }
-        finish()
     }
 
     private suspend fun saveRecoveredVoice(session: com.morogoyo.ideavault.data.VaultSession) {
@@ -305,16 +342,20 @@ class CaptureActivity : ComponentActivity() {
     }
 
     private suspend fun discardCapture(session: com.morogoyo.ideavault.data.VaultSession) {
-        if (recordingState.value) {
-            recorder.cancel()
-            recordingState.value = false
-        }
-        recoveredVoiceBytes.value = null
-        inkController.clear()
-        val db = session.ensureOpen()
-        when (modeState.value) {
-            CaptureModeExtra.STYLUS -> CaptureDiscard.discardDraft(db.store, db.store, INK_DRAFT_ID, db.blobs)
-            CaptureModeExtra.VOICE -> CaptureDiscard.discardDraft(db.store, db.store, VOICE_DRAFT_ID, db.blobs)
+        voiceCheckpoint.invalidate()
+        voiceCheckpoint.serialized {
+            if (recordingState.value) {
+                recorder.cancel()
+                recordingState.value = false
+            }
+            recorder.deleteTempFile()
+            recoveredVoiceBytes.value = null
+            inkController.clear()
+            val db = session.ensureOpen()
+            when (modeState.value) {
+                CaptureModeExtra.STYLUS -> CaptureDiscard.discardDraft(db.store, db.store, INK_DRAFT_ID, db.blobs)
+                CaptureModeExtra.VOICE -> CaptureDiscard.discardDraft(db.store, db.store, VOICE_DRAFT_ID, db.blobs)
+            }
         }
         finish()
     }

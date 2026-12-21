@@ -4,9 +4,13 @@ data class Project(
     val id: ProjectId,
     val name: String,
     val archived: Boolean = false,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
 ) {
     init {
         require(name.isNotBlank()) { "Project name must not be blank" }
+        require(createdAtEpochMs >= 0) { "createdAtEpochMs must be >= 0" }
+        require(updatedAtEpochMs >= createdAtEpochMs) { "updatedAtEpochMs must be >= createdAtEpochMs" }
     }
 }
 

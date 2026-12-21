@@ -6,12 +6,20 @@ import com.morogoyo.ideavault.core.crypto.AesGcm
 import com.morogoyo.ideavault.core.crypto.WrappedKey
 import com.morogoyo.ideavault.core.storage.SchemaMigrator
 import com.morogoyo.ideavault.core.storage.SchemaVersion
+import com.morogoyo.ideavault.core.storage.SqlProjectStore
+import com.morogoyo.ideavault.core.storage.SqlPromptStore
+import com.morogoyo.ideavault.core.storage.SqlSettingsStore
+import com.morogoyo.ideavault.core.storage.SqlSuggestionDismissalStore
 import com.morogoyo.ideavault.core.storage.SqlVaultStore
 import java.io.File
 import java.util.UUID
 
 class VaultDatabase private constructor(
     val store: SqlVaultStore,
+    val projects: SqlProjectStore,
+    val prompts: SqlPromptStore,
+    val dismissals: SqlSuggestionDismissalStore,
+    val settings: SqlSettingsStore,
     val blobs: EncryptedFileBlobStore,
     val deviceId: DeviceId,
     val engine: SqlCipherEngine,
@@ -39,6 +47,10 @@ class VaultDatabase private constructor(
             val blobs = EncryptedFileBlobStore(blobDir, blobWrapper)
             return VaultDatabase(
                 store = store,
+                projects = SqlProjectStore(engine),
+                prompts = SqlPromptStore(engine),
+                dismissals = SqlSuggestionDismissalStore(engine),
+                settings = SqlSettingsStore(engine),
                 blobs = blobs,
                 deviceId = DeviceId(stableDeviceId(context)),
                 engine = engine,
