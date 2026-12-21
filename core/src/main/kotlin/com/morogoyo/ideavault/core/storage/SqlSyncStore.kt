@@ -161,6 +161,10 @@ class SqlSyncStore(
 
     fun pendingChanges(): List<PendingChange> = pendingChangesAfter(0)
 
+    fun prunePendingThrough(sequence: Long) {
+        engine.execute("DELETE FROM pending_changes WHERE seq <= ?", listOf(sequence))
+    }
+
     fun pendingChangesAfter(sequence: Long): List<PendingChange> =
         engine.query("SELECT * FROM pending_changes WHERE seq > ? ORDER BY seq ASC", listOf(sequence)).map { row ->
             PendingChange(

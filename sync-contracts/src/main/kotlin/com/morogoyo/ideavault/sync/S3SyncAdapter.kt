@@ -49,13 +49,18 @@ class S3SyncAdapter(
                 if (!token.isNullOrBlank()) append("&continuation-token=${encode(token!!)}")
             }
             val response = signed("GET", query = query, body = ByteArray(0))
-            if (response.status == 404) return emptyList()
+            if (response.status == 404) {
+                require(keys.isEmpty()) { "S3 list page returned 404 after a partial listing" }
+                return emptyList()
+            }
             require(response.status in 200..299) { "S3 list failed with HTTP ${response.status}" }
             val xml = response.body.toString(Charsets.UTF_8)
             keys += Regex("<Key>([^<]+)</Key>").findAll(xml).map { xmlUnescape(it.groupValues[1]) }
             val truncated = xml.contains("<IsTruncated>true</IsTruncated>", ignoreCase = true)
             token = if (truncated) {
-                Regex("<NextContinuationToken>([^<]+)</NextContinuationToken>").find(xml)?.groupValues?.get(1)
+                val next = Regex("<NextContinuationToken>([^<]+)</NextContinuationToken>").find(xml)?.groupValues?.get(1)
+                require(!next.isNullOrBlank()) { "S3 list was truncated without a continuation token" }
+                next
             } else {
                 null
             }
@@ -165,7 +170,7 @@ class S3SyncAdapter(
     private fun qualify(path: String): String {
         val prefix = objectPrefix()
         val trimmed = path.trimStart('/')
-        return if (prefix.isEmpty() || trimmed.startsWith(prefix)) trimmed else prefix + trimmed
+        return if (prefix.isEmpty()) trimmed else prefix + trimmed
     }
 
     private fun unqualify(key: String): String {

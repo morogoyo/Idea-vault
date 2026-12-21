@@ -40,7 +40,7 @@ class SyncCoordinator(
     private val exporter = AndroidSnapshotExporter(
         database.engine,
         File(context.noBackupFilesDir, "vault/sync-snapshots"),
-    )
+    ).also { it.sweep() }
     private val engine = SyncEngine(replica, com.morogoyo.ideavault.core.SystemClock, exporter)
 
     fun recordIdea(idea: com.morogoyo.ideavault.core.Idea) {
@@ -49,6 +49,8 @@ class SyncCoordinator(
 
     fun encryptionEnabled(): Boolean =
         database.settings.get(VaultSettingsKeys.BACKUP_ENCRYPTION_ENABLED) != "false"
+
+    fun encryptionAlreadySetUp(): Boolean = credentials.get(BACKUP_SESSION_KEY) != null
 
     fun setEncryptionEnabled(enabled: Boolean) {
         database.settings.put(VaultSettingsKeys.BACKUP_ENCRYPTION_ENABLED, if (enabled) "true" else "false")
@@ -77,7 +79,15 @@ class SyncCoordinator(
         engine.syncAll(adapters(), sessionForBackup())
     }
 
-    suspend fun restore(target: StoredSyncTarget, secret: String, restoreSecret: RestoreSecret) {
+    suspend fun peekManifestEncrypted(target: StoredSyncTarget, secret: String): Boolean {
+        val adapter = adapterFor(target, secret)
+        adapter.connect()
+        val bytes = adapter.getObject(com.morogoyo.ideavault.core.backup.BackupLayout.manifestPath())
+            ?: throw IllegalStateException("backup manifest is missing")
+        return ManifestCodec.decode(bytes).encryptionEnabled
+    }
+
+    suspend fun restore(target: StoredSyncTarget, secret: String, restoreSecret: RestoreSecret) = backupMutex.withLock {
         val adapter = adapterFor(target, secret)
         val restore = RestoreEngine(
             destination = replica,
@@ -93,6 +103,7 @@ class SyncCoordinator(
         marker.writeText("1")
         try {
             restore.restore(adapter, restoreSecret)
+            marker.delete()
             val session = restore.lastUnlockedSession
             if (session != null && session.dataKey != null) {
                 persistSession(session)
@@ -101,7 +112,6 @@ class SyncCoordinator(
                 database.settings.put(VaultSettingsKeys.BACKUP_SETUP_COMPLETE, "true")
             }
             saveTarget(target, secret, enqueue = false)
-            marker.delete()
         } catch (error: Exception) {
             marker.delete()
             throw error

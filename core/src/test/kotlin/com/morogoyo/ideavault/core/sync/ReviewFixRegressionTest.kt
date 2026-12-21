@@ -181,8 +181,74 @@ class ReviewFixRegressionTest {
     @Test
     fun m4SnapshotExportCleansTempFiles() {
         val source = replica("tablet-a")
-        val bytes = JdbcSnapshotExporter(source.jdbc).exportBytes()
-        assertTrue(bytes.isNotEmpty())
+        source.replica.ideas.upsert(idea("snap", "tablet-a", "snapshot-me"))
+        val bytes = JsonVaultSnapshot.export(source.jdbc)
+        assertTrue(JsonVaultSnapshot.isJsonSnapshot(bytes))
+        val dest = replica("tablet-b")
+        JsonVaultSnapshot.import(bytes, dest.jdbc)
+        assertEquals("snapshot-me", dest.replica.ideas.get(IdeaId("snap"))!!.typedText)
+        source.close()
+        dest.close()
+    }
+
+    @Test
+    fun b3ChangeRecordedDuringSyncIsUploadedAndRestorable() = runBlocking {
+        val source = replica("tablet-a")
+        val first = idea("r-1", "tablet-a", "first")
+        source.replica.ideas.upsert(first)
+        source.engine.recordIdeaChange(first)
+        val inner = CoreMemoryAdapter("b3")
+        val adapter = MidSyncAdapter(inner) {
+            val second = idea("r-2", "tablet-a", "during-sync")
+            source.replica.ideas.upsert(second)
+            source.engine.recordIdeaChange(second)
+        }
+        val material = BackupCrypto.createEncryptedMaterial("b3-pass", listOf(DeviceId("tablet-a")))
+        val session = BackupSession(material.manifest, material.dataKey, true)
+        source.engine.syncTarget(adapter, session)
+        source.engine.syncTarget(adapter, session)
+        val changes = inner.paths().filter { ChangePaths.isChange(it) }
+        assertTrue(changes.any { it.endsWith("1.change") })
+        assertTrue(changes.any { it.endsWith("2.change") })
+        val dest = replica("tablet-b")
+        RestoreEngine(dest.replica, dest.snapshots, dest.openSnapshot).restore(
+            adapter,
+            RestoreSecret.Passphrase("b3-pass"),
+        )
+        assertEquals("first", dest.replica.ideas.get(IdeaId("r-1"))!!.typedText)
+        assertEquals("during-sync", dest.replica.ideas.get(IdeaId("r-2"))!!.typedText)
+        source.close()
+        dest.close()
+        material.wipe()
+    }
+
+    @Test
+    fun m8UnencryptedRestoreRequiresExplicitUnencryptedSecret() = runBlocking {
+        val source = replica("tablet-a")
+        val idea = idea("plain-ok", "tablet-a", "opted out")
+        source.replica.ideas.upsert(idea)
+        source.engine.recordIdeaChange(idea)
+        val adapter = CoreMemoryAdapter("m8-plain")
+        source.engine.syncTarget(
+            adapter,
+            BackupSession(BackupCrypto.createUnencryptedManifest(listOf(DeviceId("tablet-a"))), null, false),
+        )
+        val refused = replica("tablet-b")
+        val passFail = runCatching {
+            RestoreEngine(refused.replica, refused.snapshots, refused.openSnapshot).restore(
+                adapter,
+                RestoreSecret.Passphrase("should-not-work"),
+            )
+        }.exceptionOrNull()
+        assertTrue(passFail is RestoreFailedException)
+        refused.close()
+        val dest = replica("tablet-c")
+        RestoreEngine(dest.replica, dest.snapshots, dest.openSnapshot).restore(
+            adapter,
+            RestoreSecret.Unencrypted,
+        )
+        assertEquals("opted out", dest.replica.ideas.get(IdeaId("plain-ok"))!!.typedText)
+        dest.close()
         source.close()
     }
 
@@ -236,6 +302,21 @@ class ReviewFixRegressionTest {
         inkBlob = ink?.let { com.morogoyo.ideavault.core.BlobHash(it) },
         deviceId = DeviceId(device),
     )
+}
+
+private class MidSyncAdapter(
+    private val inner: CoreMemoryAdapter,
+    private val onFirstSnapshot: () -> Unit,
+) : CoreSyncAdapter by inner {
+    private var fired = false
+    override suspend fun putObject(path: String, bytes: ByteArray, contentHash: String): PutObjectResult {
+        val result = inner.putObject(path, bytes, contentHash)
+        if (!fired && ChangePaths.isSnapshot(path)) {
+            fired = true
+            onFirstSnapshot()
+        }
+        return result
+    }
 }
 
 private data class ReviewReplica(

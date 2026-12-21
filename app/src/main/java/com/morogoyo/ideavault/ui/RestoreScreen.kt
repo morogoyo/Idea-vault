@@ -56,6 +56,11 @@ fun RestoreScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var confirmOverwrite by remember { mutableStateOf(false) }
     var pendingRestore by remember { mutableStateOf(false) }
+    var prefix by remember { mutableStateOf("") }
+    var pathStyle by remember { mutableStateOf(true) }
+    var confirmUnencrypted by remember { mutableStateOf(false) }
+    var allowUnencrypted by remember { mutableStateOf(false) }
+    var backupIsUnencrypted by remember { mutableStateOf(false) }
 
     Column(
         modifier = ComposeModifier
@@ -72,6 +77,10 @@ fun RestoreScreen(
         if (kind == "S3_COMPATIBLE") {
             OutlinedTextField(region, { region = it }, label = { Text("Region") }, modifier = ComposeModifier.fillMaxWidth())
             OutlinedTextField(bucket, { bucket = it }, label = { Text("Bucket") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(prefix, { prefix = it }, label = { Text("Prefix") }, modifier = ComposeModifier.fillMaxWidth())
+            TextButton(onClick = { pathStyle = !pathStyle }) {
+                Text(if (pathStyle) "Path-style addressing" else "Virtual-hosted addressing")
+            }
             OutlinedTextField(user, { user = it }, label = { Text("Access key") }, modifier = ComposeModifier.fillMaxWidth())
             OutlinedTextField(
                 secret,
@@ -92,6 +101,12 @@ fun RestoreScreen(
                 modifier = ComposeModifier.fillMaxWidth(),
             )
             OutlinedTextField(fingerprint, { fingerprint = it }, label = { Text("SHA-256 certificate fingerprint") }, modifier = ComposeModifier.fillMaxWidth())
+        }
+        TextButton(onClick = { backupIsUnencrypted = !backupIsUnencrypted }) {
+            Text(if (backupIsUnencrypted) "Backup is unencrypted" else "Backup is encrypted")
+        }
+        if (backupIsUnencrypted) {
+            Text("This backup is NOT encrypted. The storage provider can read it. Restore only if you opted out of encryption.")
         }
         TextButton(onClick = { useRecovery = !useRecovery }) {
             Text(if (useRecovery) "Use passphrase instead" else "Use recovery key instead")
@@ -138,12 +153,22 @@ fun RestoreScreen(
                         endpoint = endpoint,
                         region = region,
                         bucket = bucket,
-                        prefix = "",
-                        pathStyle = true,
+                        prefix = prefix,
+                        pathStyle = pathStyle,
                         certFingerprint = fingerprint.ifBlank { null },
                         createdAtEpochMs = System.currentTimeMillis(),
                     )
-                    val restoreSecret = if (useRecovery) RestoreSecret.Recovery(recovery) else RestoreSecret.Passphrase(passphrase)
+                    val encrypted = coordinator.peekManifestEncrypted(target, "$user\n$secret")
+                    if (!encrypted && !allowUnencrypted && !backupIsUnencrypted) {
+                        confirmUnencrypted = true
+                        return@launch
+                    }
+                    if (!encrypted) allowUnencrypted = true
+                    val restoreSecret = when {
+                        !encrypted -> RestoreSecret.Unencrypted
+                        useRecovery -> RestoreSecret.Recovery(recovery)
+                        else -> RestoreSecret.Passphrase(passphrase)
+                    }
                     message = try {
                         coordinator.restore(target, "$user\n$secret", restoreSecret)
                         "Restore finished"
@@ -185,12 +210,23 @@ fun RestoreScreen(
                             endpoint = endpoint,
                             region = region,
                             bucket = bucket,
-                            prefix = "",
-                            pathStyle = true,
+                            prefix = prefix,
+                            pathStyle = pathStyle,
                             certFingerprint = fingerprint.ifBlank { null },
                             createdAtEpochMs = System.currentTimeMillis(),
                         )
-                        val restoreSecret = if (useRecovery) RestoreSecret.Recovery(recovery) else RestoreSecret.Passphrase(passphrase)
+                        val encrypted = coordinator.peekManifestEncrypted(target, "$user\n$secret")
+                        if (!encrypted && !allowUnencrypted && !backupIsUnencrypted) {
+                            confirmUnencrypted = true
+                            pendingRestore = false
+                            return@launch
+                        }
+                        if (!encrypted) allowUnencrypted = true
+                        val restoreSecret = when {
+                            !encrypted -> RestoreSecret.Unencrypted
+                            useRecovery -> RestoreSecret.Recovery(recovery)
+                            else -> RestoreSecret.Passphrase(passphrase)
+                        }
                         message = try {
                             coordinator.restore(target, "$user\n$secret", restoreSecret)
                             "Restore finished"
@@ -202,6 +238,21 @@ fun RestoreScreen(
                 }) { Text("Replace and restore") }
             },
             dismissButton = { TextButton(onClick = { confirmOverwrite = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmUnencrypted) {
+        AlertDialog(
+            onDismissRequest = { confirmUnencrypted = false },
+            title = { Text("This backup is NOT encrypted") },
+            text = { Text("This backup is NOT encrypted. Restore anyway?") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmUnencrypted = false
+                    allowUnencrypted = true
+                }) { Text("Restore anyway") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnencrypted = false }) { Text("Cancel") } },
         )
     }
 }

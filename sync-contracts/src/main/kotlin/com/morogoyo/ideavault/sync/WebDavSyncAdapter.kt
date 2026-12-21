@@ -111,7 +111,7 @@ class WebDavSyncAdapter(
         val xml = response.body.toString(Charsets.UTF_8)
         val hrefs = Regex("<(?:[A-Za-z0-9]+:)?href>([^<]+)</(?:[A-Za-z0-9]+:)?href>", RegexOption.IGNORE_CASE)
             .findAll(xml)
-            .map { java.net.URLDecoder.decode(it.groupValues[1], Charsets.UTF_8) }
+            .map { it.groupValues[1] }
             .toList()
         hrefs.forEach { href ->
             val path = relativePath(href)
@@ -167,12 +167,30 @@ class WebDavSyncAdapter(
             href.startsWith("http://") || href.startsWith("https://") -> java.net.URI(href).path.orEmpty()
             else -> href
         }
-        val decoded = java.net.URLDecoder.decode(hrefPath, Charsets.UTF_8)
-        val stripped = if (basePath.isNotEmpty() && decoded.startsWith(basePath)) {
-            decoded.removePrefix(basePath)
-        } else {
-            decoded
+        val decoded = decodePercent(hrefPath)
+        val stripped = when {
+            basePath.isEmpty() -> decoded
+            decoded == basePath || decoded == "$basePath/" -> ""
+            decoded.startsWith("$basePath/") -> decoded.removePrefix(basePath)
+            else -> decoded
         }
         return stripped.trimStart('/')
+    }
+
+    private fun decodePercent(value: String): String {
+        val out = StringBuilder()
+        var index = 0
+        while (index < value.length) {
+            val ch = value[index]
+            if (ch == '%' && index + 2 < value.length) {
+                val hex = value.substring(index + 1, index + 3)
+                out.append(hex.toInt(16).toChar())
+                index += 3
+            } else {
+                out.append(ch)
+                index++
+            }
+        }
+        return out.toString()
     }
 }

@@ -95,6 +95,10 @@ class SyncEngine(
                 TargetSyncResult(adapter.targetId, success = false, error = error.message)
             }
         }
+        if (results.isNotEmpty() && results.all { it.success }) {
+            val watermark = adapters.minOfOrNull { replica.syncStore.state(it.targetId).lastPushedSequence } ?: 0L
+            replica.syncStore.prunePendingThrough(watermark)
+        }
         return FanOutResult(results)
     }
 
@@ -103,20 +107,20 @@ class SyncEngine(
         uploadOrder.clear()
         ensureManifest(adapter, session)
         val pulled = pull(adapter, session)
-        val uploaded = push(adapter, session)
+        val pushResult = push(adapter, session)
         maybeSnapshot(adapter, session)
         compactSnapshots(adapter)
         replica.syncStore.putState(
             replica.syncStore.state(adapter.targetId).copy(
                 lastBackupEpochMs = clock.nowEpochMs(),
-                lastPushedSequence = replica.syncStore.lastLocalSequence(replica.deviceId),
+                lastPushedSequence = pushResult.highestUploadedSequence,
                 lastError = null,
             ),
         )
         return TargetSyncResult(
             targetId = adapter.targetId,
             success = true,
-            uploadedChanges = uploaded,
+            uploadedChanges = pushResult.uploaded,
             pulledChanges = pulled,
         )
     }
@@ -141,9 +145,12 @@ class SyncEngine(
         }
     }
 
-    private suspend fun push(adapter: CoreSyncAdapter, session: BackupSession): Int {
+    private data class PushResult(val uploaded: Int, val highestUploadedSequence: Long)
+
+    private suspend fun push(adapter: CoreSyncAdapter, session: BackupSession): PushResult {
         var uploaded = 0
         val alreadyPushed = replica.syncStore.state(adapter.targetId).lastPushedSequence
+        var highest = alreadyPushed
         replica.syncStore.pendingChangesAfter(alreadyPushed).forEach { pending ->
             pending.record.referencedBlobs().forEach { hash ->
                 val bytes = replica.blobs.get(com.morogoyo.ideavault.core.BlobHash(hash)) ?: return@forEach
@@ -154,8 +161,9 @@ class SyncEngine(
             val payload = ChangeCodec.encode(pending.record)
             putEncrypted(adapter, session, path, payload, encrypt = session.encryptionEnabled)
             uploaded++
+            highest = maxOf(highest, pending.record.sequence)
         }
-        return uploaded
+        return PushResult(uploaded, highest)
     }
 
     private suspend fun pull(adapter: CoreSyncAdapter, session: BackupSession): Int {
@@ -199,7 +207,9 @@ class SyncEngine(
     }
 
     private suspend fun maybeSnapshot(adapter: CoreSyncAdapter, session: BackupSession) {
-        val pending = replica.syncStore.pendingChanges().size
+        val pending = replica.syncStore.pendingChangesAfter(
+            replica.syncStore.state(adapter.targetId).lastPushedSequence,
+        ).size
         val last = replica.syncStore.state(adapter.targetId).lastBackupEpochMs
         val dueByCount = replica.syncStore.lastLocalSequence(replica.deviceId) % SnapshotRetention.CADENCE_CHANGES == 0L &&
             replica.syncStore.lastLocalSequence(replica.deviceId) > 0

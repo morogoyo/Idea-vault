@@ -63,6 +63,7 @@ fun SettingsScreen(
     var showEncryptionOff by remember { mutableStateOf(false) }
     var recoveryKey by remember { mutableStateOf<String?>(null) }
     var passphrase by remember { mutableStateOf("") }
+    var encryptionSetup by remember { mutableStateOf(false) }
 
     fun reload() {
         scope.launch {
@@ -70,6 +71,7 @@ fun SettingsScreen(
             val coordinator = SyncCoordinator(context, db)
             targets = coordinator.targets()
             encryptionOn = coordinator.encryptionEnabled()
+            encryptionSetup = coordinator.encryptionAlreadySetUp()
         }
     }
 
@@ -122,13 +124,23 @@ fun SettingsScreen(
                         status = "Set a backup passphrase before backing up."
                         return@launch
                     }
-                    val material = coordinator.setupEncryption(passphrase)
-                    recoveryKey = material.recoveryKeyFormatted
-                    activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    if (encryptionSetup) {
+                        status = "Encryption is already set up."
+                        return@launch
+                    }
+                    try {
+                        val material = coordinator.setupEncryption(passphrase)
+                        recoveryKey = material.recoveryKeyFormatted
+                        encryptionSetup = true
+                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } catch (error: Exception) {
+                        status = error.message ?: "Encryption is already set up."
+                    }
                 }
             },
+            enabled = !encryptionSetup,
             modifier = ComposeModifier.sizeIn(minHeight = 48.dp),
-        ) { Text("Set up encryption") }
+        ) { Text(if (encryptionSetup) "Encryption is already set up" else "Set up encryption") }
         Spacer(ComposeModifier.height(16.dp))
         if (targets.isEmpty()) {
             Text("No backup target yet. Your ideas are saved on this tablet.")
