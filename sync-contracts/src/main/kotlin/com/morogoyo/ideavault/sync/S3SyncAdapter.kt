@@ -35,23 +35,37 @@ class S3SyncAdapter(
     }
 
     override suspend fun listChanges(sinceSequence: Long?): List<RemoteObjectRef> =
-        listObjects(objectPrefix() + "changes/").filter { ref ->
+        listObjects("idea-vault/changes/").filter { ref ->
             sinceSequence == null || (ref.sequence ?: 0L) > sinceSequence
         }
 
     override suspend fun listObjects(prefix: String): List<RemoteObjectRef> {
         check(connected) { "adapter is not connected" }
-        val query = "list-type=2&prefix=${encode(prefix)}"
-        val response = signed("GET", query = query, body = ByteArray(0))
-        if (response.status == 404) return emptyList()
-        require(response.status in 200..299) { "S3 list failed with HTTP ${response.status}" }
-        val xml = response.body.toString(Charsets.UTF_8)
-        val keys = Regex("<Key>([^<]+)</Key>").findAll(xml).map { it.groupValues[1] }.toList()
+        val keys = mutableListOf<String>()
+        var token: String? = null
+        do {
+            val query = buildString {
+                append("list-type=2&prefix=${encode(qualify(prefix))}")
+                if (!token.isNullOrBlank()) append("&continuation-token=${encode(token!!)}")
+            }
+            val response = signed("GET", query = query, body = ByteArray(0))
+            if (response.status == 404) return emptyList()
+            require(response.status in 200..299) { "S3 list failed with HTTP ${response.status}" }
+            val xml = response.body.toString(Charsets.UTF_8)
+            keys += Regex("<Key>([^<]+)</Key>").findAll(xml).map { xmlUnescape(it.groupValues[1]) }
+            val truncated = xml.contains("<IsTruncated>true</IsTruncated>", ignoreCase = true)
+            token = if (truncated) {
+                Regex("<NextContinuationToken>([^<]+)</NextContinuationToken>").find(xml)?.groupValues?.get(1)
+            } else {
+                null
+            }
+        } while (!token.isNullOrBlank())
         return keys.map { key ->
+            val path = unqualify(key)
             RemoteObjectRef(
-                path = key,
+                path = path,
                 contentHash = "",
-                sequence = key.substringAfterLast('/').substringBefore(".change").toLongOrNull(),
+                sequence = path.substringAfterLast('/').substringBefore(".change").toLongOrNull(),
             )
         }
     }
@@ -61,15 +75,7 @@ class S3SyncAdapter(
         SyncObjectGuard.requireAllowed(path)
         val existing = headObject(path)
         if (existing != null) {
-            val current = getObject(path)
-            val currentHash = current?.let { sha256(it) }
-            return if (currentHash == contentHash || existing.contentHash == contentHash) {
-                PutObjectResult.ALREADY_PRESENT_SAME_HASH
-            } else {
-                val renamed = "$path.$contentHash"
-                putNew(renamed, bytes)
-                PutObjectResult.COLLISION_RENAMED
-            }
+            return PutObjectResult.ALREADY_PRESENT_SAME_HASH
         }
         putNew(path, bytes)
         return PutObjectResult.WRITTEN
@@ -77,7 +83,7 @@ class S3SyncAdapter(
 
     override suspend fun getObject(path: String): ByteArray? {
         SyncObjectGuard.requireAllowed(path)
-        val response = signed("GET", key = path, body = ByteArray(0))
+        val response = signed("GET", key = qualify(path), body = ByteArray(0))
         return when (response.status) {
             404 -> null
             in 200..299 -> response.body
@@ -86,7 +92,7 @@ class S3SyncAdapter(
     }
 
     override suspend fun headObject(path: String): RemoteObjectRef? {
-        val response = signed("HEAD", key = path, body = ByteArray(0))
+        val response = signed("HEAD", key = qualify(path), body = ByteArray(0))
         return if (response.status in 200..299) {
             RemoteObjectRef(path, response.headers.entries.firstOrNull { it.key.equals("ETag", true) }?.value.orEmpty(), null)
         } else {
@@ -95,7 +101,10 @@ class S3SyncAdapter(
     }
 
     override suspend fun deleteObject(path: String) {
-        signed("DELETE", key = path, body = ByteArray(0))
+        val response = signed("DELETE", key = qualify(path), body = ByteArray(0))
+        require(response.status in 200..299 || response.status == 204 || response.status == 404) {
+            "S3 delete failed with HTTP ${response.status}"
+        }
     }
 
     override suspend fun healthCheck(): HealthStatus {
@@ -116,7 +125,7 @@ class S3SyncAdapter(
     }
 
     private fun putNew(path: String, bytes: ByteArray) {
-        val response = signed("PUT", key = path, body = bytes)
+        val response = signed("PUT", key = qualify(path), body = bytes)
         require(response.status in 200..299) { "S3 put failed with HTTP ${response.status}" }
     }
 
@@ -152,6 +161,24 @@ class S3SyncAdapter(
         val prefix = config.prefix.trim('/')
         return if (prefix.isEmpty()) "" else "$prefix/"
     }
+
+    private fun qualify(path: String): String {
+        val prefix = objectPrefix()
+        val trimmed = path.trimStart('/')
+        return if (prefix.isEmpty() || trimmed.startsWith(prefix)) trimmed else prefix + trimmed
+    }
+
+    private fun unqualify(key: String): String {
+        val prefix = objectPrefix()
+        return if (prefix.isNotEmpty() && key.startsWith(prefix)) key.removePrefix(prefix) else key
+    }
+
+    private fun xmlUnescape(value: String): String =
+        value.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")

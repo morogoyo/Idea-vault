@@ -40,6 +40,7 @@ class VaultDatabase private constructor(
             val dbWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.DB_WRAP_ALIAS)
             val blobWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.BLOB_WRAP_ALIAS)
             val dbKey = cachedKey ?: unwrapOrCreateDbKey(dbFile, keyFile, dbWrapper).also { cachedKey = it }
+            recoverInterruptedRestore(vaultDir, dbFile)
             val engine = SqlCipherEngine(dbFile, dbKey)
             SchemaMigrator(
                 engine = engine,
@@ -58,6 +59,17 @@ class VaultDatabase private constructor(
                 deviceId = DeviceId(stableDeviceId(context)),
                 engine = engine,
             )
+        }
+
+        private fun recoverInterruptedRestore(vaultDir: File, dbFile: File) {
+            val marker = File(vaultDir, "restore-in-progress")
+            val snapshot = File(vaultDir, "snapshots/pre-migration.snapshot")
+            if (marker.exists() && snapshot.exists()) {
+                snapshot.copyTo(dbFile, overwrite = true)
+                File(dbFile.absolutePath + "-wal").delete()
+                File(dbFile.absolutePath + "-shm").delete()
+            }
+            marker.delete()
         }
 
         private fun unwrapOrCreateDbKey(

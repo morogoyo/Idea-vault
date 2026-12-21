@@ -110,8 +110,9 @@ private fun resolve(
 ) {
     scope.launch {
         val db = session.ensureOpen()
-        ConflictResolutionUseCase(db.store, db.syncStore, { System.currentTimeMillis() }, db.deviceId)
+        val resolved = ConflictResolutionUseCase(db.store, db.syncStore, { System.currentTimeMillis() }, db.deviceId)
             .resolve(conflict.id, resolution)
+        if (resolved != null) session.recordIdeaChange(resolved)
         reload()
     }
 }

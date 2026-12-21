@@ -52,16 +52,9 @@ class WebDavSyncAdapter(
         check(connected) { "adapter is not connected" }
         SyncObjectGuard.requireAllowed(path)
         mkcolParents(path.substringBeforeLast('/', missingDelimiterValue = "") + "/")
-        val existing = getObject(path)
+        val existing = headObject(path)
         if (existing != null) {
-            val currentHash = sha256(existing)
-            return if (currentHash == contentHash) {
-                PutObjectResult.ALREADY_PRESENT_SAME_HASH
-            } else {
-                val renamed = "$path.$contentHash"
-                putNew(renamed, bytes)
-                PutObjectResult.COLLISION_RENAMED
-            }
+            return PutObjectResult.ALREADY_PRESENT_SAME_HASH
         }
         putNew(path, bytes)
         return PutObjectResult.WRITTEN
@@ -83,7 +76,10 @@ class WebDavSyncAdapter(
     }
 
     override suspend fun deleteObject(path: String) {
-        request("DELETE", path)
+        val response = request("DELETE", path)
+        require(response.status in 200..299 || response.status == 204 || response.status == 404) {
+            "WebDAV delete failed with HTTP ${response.status}"
+        }
     }
 
     override suspend fun healthCheck(): HealthStatus {
@@ -113,13 +109,12 @@ class WebDavSyncAdapter(
         )
         if (response.status == 404) return
         val xml = response.body.toString(Charsets.UTF_8)
-        val hrefs = Regex("<(?:D:|d:)?href>([^<]+)</(?:D:|d:)?href>", RegexOption.IGNORE_CASE)
+        val hrefs = Regex("<(?:[A-Za-z0-9]+:)?href>([^<]+)</(?:[A-Za-z0-9]+:)?href>", RegexOption.IGNORE_CASE)
             .findAll(xml)
             .map { java.net.URLDecoder.decode(it.groupValues[1], Charsets.UTF_8) }
             .toList()
         hrefs.forEach { href ->
-            val path = href.substringAfter(config.endpoint.trimEnd('/')).trimStart('/')
-                .ifBlank { href.trimStart('/') }
+            val path = relativePath(href)
             if (path.trimEnd('/') == prefix.trimEnd('/')) return@forEach
             if (path.endsWith("/") || href.endsWith("/")) {
                 if (path.startsWith(prefix.trimEnd('/'))) walk(path, into)
@@ -165,7 +160,19 @@ class WebDavSyncAdapter(
         return transport.execute(HttpRequest(method, url, headers, body))
     }
 
-    private fun sha256(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
+    private fun relativePath(href: String): String {
+        val endpoint = java.net.URI(config.endpoint)
+        val basePath = endpoint.path.orEmpty().trimEnd('/')
+        val hrefPath = when {
+            href.startsWith("http://") || href.startsWith("https://") -> java.net.URI(href).path.orEmpty()
+            else -> href
+        }
+        val decoded = java.net.URLDecoder.decode(hrefPath, Charsets.UTF_8)
+        val stripped = if (basePath.isNotEmpty() && decoded.startsWith(basePath)) {
+            decoded.removePrefix(basePath)
+        } else {
+            decoded
+        }
+        return stripped.trimStart('/')
+    }
 }

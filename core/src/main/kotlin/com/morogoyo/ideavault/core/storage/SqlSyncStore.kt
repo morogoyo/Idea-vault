@@ -159,8 +159,10 @@ class SqlSyncStore(
         )
     }
 
-    fun pendingChanges(): List<PendingChange> =
-        engine.query("SELECT * FROM pending_changes ORDER BY seq ASC").map { row ->
+    fun pendingChanges(): List<PendingChange> = pendingChangesAfter(0)
+
+    fun pendingChangesAfter(sequence: Long): List<PendingChange> =
+        engine.query("SELECT * FROM pending_changes WHERE seq > ? ORDER BY seq ASC", listOf(sequence)).map { row ->
             PendingChange(
                 seq = row.long("seq"),
                 record = ChangeCodec.decode(row.string("payload").toByteArray(Charsets.UTF_8)),

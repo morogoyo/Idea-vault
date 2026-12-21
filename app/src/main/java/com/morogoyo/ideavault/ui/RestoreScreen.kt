@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,8 @@ fun RestoreScreen(
     var recovery by remember { mutableStateOf("") }
     var useRecovery by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var confirmOverwrite by remember { mutableStateOf(false) }
+    var pendingRestore by remember { mutableStateOf(false) }
 
     Column(
         modifier = ComposeModifier
@@ -67,19 +73,47 @@ fun RestoreScreen(
             OutlinedTextField(region, { region = it }, label = { Text("Region") }, modifier = ComposeModifier.fillMaxWidth())
             OutlinedTextField(bucket, { bucket = it }, label = { Text("Bucket") }, modifier = ComposeModifier.fillMaxWidth())
             OutlinedTextField(user, { user = it }, label = { Text("Access key") }, modifier = ComposeModifier.fillMaxWidth())
-            OutlinedTextField(secret, { secret = it }, label = { Text("Secret key") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(
+                secret,
+                { secret = it },
+                label = { Text("Secret key") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = ComposeModifier.fillMaxWidth(),
+            )
         } else {
             OutlinedTextField(user, { user = it }, label = { Text("Username") }, modifier = ComposeModifier.fillMaxWidth())
-            OutlinedTextField(secret, { secret = it }, label = { Text("Password") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(
+                secret,
+                { secret = it },
+                label = { Text("Password") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = ComposeModifier.fillMaxWidth(),
+            )
             OutlinedTextField(fingerprint, { fingerprint = it }, label = { Text("SHA-256 certificate fingerprint") }, modifier = ComposeModifier.fillMaxWidth())
         }
         TextButton(onClick = { useRecovery = !useRecovery }) {
             Text(if (useRecovery) "Use passphrase instead" else "Use recovery key instead")
         }
         if (useRecovery) {
-            OutlinedTextField(recovery, { recovery = it }, label = { Text("Recovery key") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(
+                recovery,
+                { recovery = it },
+                label = { Text("Recovery key") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = ComposeModifier.fillMaxWidth(),
+            )
         } else {
-            OutlinedTextField(passphrase, { passphrase = it }, label = { Text("Backup passphrase") }, modifier = ComposeModifier.fillMaxWidth())
+            OutlinedTextField(
+                passphrase,
+                { passphrase = it },
+                label = { Text("Backup passphrase") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = ComposeModifier.fillMaxWidth(),
+            )
         }
         Spacer(ComposeModifier.height(12.dp))
         Button(
@@ -91,6 +125,11 @@ fun RestoreScreen(
                     }
                     val db = session.ensureOpen()
                     val coordinator = SyncCoordinator(context, db)
+                    if (!coordinator.vaultIsEmpty() && !pendingRestore) {
+                        confirmOverwrite = true
+                        return@launch
+                    }
+                    pendingRestore = false
                     val target = StoredSyncTarget(
                         id = UUID.randomUUID().toString(),
                         kind = kind,
@@ -104,10 +143,9 @@ fun RestoreScreen(
                         certFingerprint = fingerprint.ifBlank { null },
                         createdAtEpochMs = System.currentTimeMillis(),
                     )
-                    coordinator.saveTarget(target, "$user\n$secret")
                     val restoreSecret = if (useRecovery) RestoreSecret.Recovery(recovery) else RestoreSecret.Passphrase(passphrase)
                     message = try {
-                        coordinator.restore(target, restoreSecret)
+                        coordinator.restore(target, "$user\n$secret", restoreSecret)
                         "Restore finished"
                     } catch (error: RestoreFailedException) {
                         when {
@@ -125,5 +163,45 @@ fun RestoreScreen(
             modifier = ComposeModifier.sizeIn(minHeight = 48.dp),
         ) { Text("Restore") }
         message?.let { Text(it) }
+    }
+
+    if (confirmOverwrite) {
+        AlertDialog(
+            onDismissRequest = { confirmOverwrite = false },
+            title = { Text("Replace ideas on this tablet?") },
+            text = { Text("This vault already has ideas. Restoring will replace them with the backup.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmOverwrite = false
+                    pendingRestore = true
+                    scope.launch {
+                        val db = session.ensureOpen()
+                        val coordinator = SyncCoordinator(context, db)
+                        val target = StoredSyncTarget(
+                            id = UUID.randomUUID().toString(),
+                            kind = kind,
+                            displayName = kind,
+                            enabled = true,
+                            endpoint = endpoint,
+                            region = region,
+                            bucket = bucket,
+                            prefix = "",
+                            pathStyle = true,
+                            certFingerprint = fingerprint.ifBlank { null },
+                            createdAtEpochMs = System.currentTimeMillis(),
+                        )
+                        val restoreSecret = if (useRecovery) RestoreSecret.Recovery(recovery) else RestoreSecret.Passphrase(passphrase)
+                        message = try {
+                            coordinator.restore(target, "$user\n$secret", restoreSecret)
+                            "Restore finished"
+                        } catch (_: Exception) {
+                            "Restore failed. Nothing was changed."
+                        }
+                        pendingRestore = false
+                    }
+                }) { Text("Replace and restore") }
+            },
+            dismissButton = { TextButton(onClick = { confirmOverwrite = false }) { Text("Cancel") } },
+        )
     }
 }

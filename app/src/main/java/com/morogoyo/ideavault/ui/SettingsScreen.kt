@@ -28,8 +28,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier as ComposeModifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,7 +43,6 @@ import com.morogoyo.ideavault.core.storage.StoredSyncTarget
 import com.morogoyo.ideavault.data.VaultSession
 import com.morogoyo.ideavault.sync.HttpsPolicy
 import com.morogoyo.ideavault.sync.SyncCoordinator
-import com.morogoyo.ideavault.sync.SyncWorker
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -108,8 +110,25 @@ fun SettingsScreen(
             value = passphrase,
             onValueChange = { passphrase = it },
             label = { Text("Backup passphrase") },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = ComposeModifier.fillMaxWidth(),
         )
+        Button(
+            onClick = {
+                scope.launch {
+                    val coordinator = SyncCoordinator(context, session.ensureOpen())
+                    if (passphrase.isBlank()) {
+                        status = "Set a backup passphrase before backing up."
+                        return@launch
+                    }
+                    val material = coordinator.setupEncryption(passphrase)
+                    recoveryKey = material.recoveryKeyFormatted
+                    activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            },
+            modifier = ComposeModifier.sizeIn(minHeight = 48.dp),
+        ) { Text("Set up encryption") }
         Spacer(ComposeModifier.height(16.dp))
         if (targets.isEmpty()) {
             Text("No backup target yet. Your ideas are saved on this tablet.")
@@ -146,14 +165,17 @@ fun SettingsScreen(
             onClick = {
                 scope.launch {
                     val coordinator = SyncCoordinator(context, session.ensureOpen())
-                    if (coordinator.encryptionEnabled() && passphrase.isNotBlank()) {
-                        val material = coordinator.setupEncryption(passphrase)
-                        recoveryKey = material.recoveryKeyFormatted
-                        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    if (!coordinator.encryptionReady()) {
+                        status = "Finish encryption setup and save the recovery key before backing up."
+                        return@launch
                     }
-                    SyncWorker.backupNow(context)
                     val result = coordinator.backupNow()
-                    status = if (result.anySuccess) "Backup finished" else "Backup failed"
+                    val certChanged = result.results.any { it.error?.contains("fingerprint", ignoreCase = true) == true }
+                    status = when {
+                        certChanged -> "WebDAV certificate changed. Re-confirm the SHA-256 fingerprint."
+                        result.results.all { it.success } -> "Backup finished"
+                        else -> "Backup failed"
+                    }
                     reload()
                 }
             },
@@ -230,8 +252,11 @@ fun SettingsScreen(
         RecoveryKeyCard(
             key = key,
             onAcknowledged = {
-                recoveryKey = null
-                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                scope.launch {
+                    SyncCoordinator(context, session.ensureOpen()).acknowledgeRecoveryKey()
+                    recoveryKey = null
+                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             },
         )
     }
@@ -265,10 +290,24 @@ private fun TargetDialog(
                     OutlinedTextField(bucket, { bucket = it }, label = { Text("Bucket") }, modifier = ComposeModifier.fillMaxWidth())
                     OutlinedTextField(prefix, { prefix = it }, label = { Text("Prefix") }, modifier = ComposeModifier.fillMaxWidth())
                     OutlinedTextField(user, { user = it }, label = { Text("Access key") }, modifier = ComposeModifier.fillMaxWidth())
-                    OutlinedTextField(secret, { secret = it }, label = { Text("Secret key") }, modifier = ComposeModifier.fillMaxWidth())
+                    OutlinedTextField(
+                        secret,
+                        { secret = it },
+                        label = { Text("Secret key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = ComposeModifier.fillMaxWidth(),
+                    )
                 } else {
                     OutlinedTextField(user, { user = it }, label = { Text("Username") }, modifier = ComposeModifier.fillMaxWidth())
-                    OutlinedTextField(secret, { secret = it }, label = { Text("Password") }, modifier = ComposeModifier.fillMaxWidth())
+                    OutlinedTextField(
+                        secret,
+                        { secret = it },
+                        label = { Text("Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = ComposeModifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         fingerprint,
                         { fingerprint = it },

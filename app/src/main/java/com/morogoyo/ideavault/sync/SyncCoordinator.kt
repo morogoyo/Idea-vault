@@ -7,6 +7,7 @@ import com.morogoyo.ideavault.core.backup.ManifestCodec
 import com.morogoyo.ideavault.core.storage.StoredSyncTarget
 import com.morogoyo.ideavault.core.storage.VaultSettingsKeys
 import com.morogoyo.ideavault.core.sync.BackupSession
+import com.morogoyo.ideavault.core.sync.BackupSetupPolicy
 import com.morogoyo.ideavault.core.sync.CoreSyncAdapter
 import com.morogoyo.ideavault.core.sync.FanOutResult
 import com.morogoyo.ideavault.core.sync.RestoreEngine
@@ -17,6 +18,8 @@ import com.morogoyo.ideavault.data.AndroidSnapshotExporter
 import com.morogoyo.ideavault.data.FileSnapshotStore
 import com.morogoyo.ideavault.data.KeystoreCredentialStore
 import com.morogoyo.ideavault.data.VaultDatabase
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 class SyncCoordinator(
@@ -34,7 +37,10 @@ class SyncCoordinator(
         syncStore = database.syncStore,
         deviceId = database.deviceId,
     )
-    private val exporter = AndroidSnapshotExporter(database.engine, File(context.cacheDir, "sync-snapshots"))
+    private val exporter = AndroidSnapshotExporter(
+        database.engine,
+        File(context.noBackupFilesDir, "vault/sync-snapshots"),
+    )
     private val engine = SyncEngine(replica, com.morogoyo.ideavault.core.SystemClock, exporter)
 
     fun recordIdea(idea: com.morogoyo.ideavault.core.Idea) {
@@ -46,16 +52,33 @@ class SyncCoordinator(
 
     fun setEncryptionEnabled(enabled: Boolean) {
         database.settings.put(VaultSettingsKeys.BACKUP_ENCRYPTION_ENABLED, if (enabled) "true" else "false")
+        if (!enabled) {
+            database.settings.put(VaultSettingsKeys.BACKUP_SETUP_COMPLETE, "opt-out")
+        }
     }
 
-    suspend fun backupNow(): FanOutResult {
-        val adapters = adapters()
-        val session = sessionForBackup()
-        return engine.syncAll(adapters, session)
+    fun encryptionReady(): Boolean = runCatching {
+        BackupSetupPolicy.requireReady(
+            encryptionEnabled = encryptionEnabled(),
+            sessionPresent = credentials.get(BACKUP_SESSION_KEY) != null,
+            recoveryAcknowledged = database.settings.get(VaultSettingsKeys.BACKUP_RECOVERY_CONFIRMED) == "true",
+            encryptionOptOutConfirmed = database.settings.get(VaultSettingsKeys.BACKUP_SETUP_COMPLETE) == "opt-out",
+        )
+        true
+    }.getOrDefault(false)
+
+    suspend fun backupNow(): FanOutResult = backupMutex.withLock {
+        BackupSetupPolicy.requireReady(
+            encryptionEnabled = encryptionEnabled(),
+            sessionPresent = credentials.get(BACKUP_SESSION_KEY) != null,
+            recoveryAcknowledged = database.settings.get(VaultSettingsKeys.BACKUP_RECOVERY_CONFIRMED) == "true",
+            encryptionOptOutConfirmed = database.settings.get(VaultSettingsKeys.BACKUP_SETUP_COMPLETE) == "opt-out",
+        )
+        engine.syncAll(adapters(), sessionForBackup())
     }
 
-    suspend fun restore(target: StoredSyncTarget, secret: RestoreSecret) {
-        val adapter = adapterFor(target)
+    suspend fun restore(target: StoredSyncTarget, secret: String, restoreSecret: RestoreSecret) {
+        val adapter = adapterFor(target, secret)
         val restore = RestoreEngine(
             destination = replica,
             destinationSnapshots = FileSnapshotStore(
@@ -66,23 +89,50 @@ class SyncCoordinator(
             openSnapshotEngine = { database.engine },
             snapshotImporter = { bytes -> exporter.importBytes(bytes) },
         )
-        adapter.connect()
-        restore.restore(adapter, secret)
+        val marker = File(context.noBackupFilesDir, "vault/restore-in-progress")
+        marker.writeText("1")
+        try {
+            restore.restore(adapter, restoreSecret)
+            val session = restore.lastUnlockedSession
+            if (session != null && session.dataKey != null) {
+                persistSession(session)
+                database.settings.put(VaultSettingsKeys.BACKUP_ENCRYPTION_ENABLED, "true")
+                database.settings.put(VaultSettingsKeys.BACKUP_RECOVERY_CONFIRMED, "true")
+                database.settings.put(VaultSettingsKeys.BACKUP_SETUP_COMPLETE, "true")
+            }
+            saveTarget(target, secret, enqueue = false)
+            marker.delete()
+        } catch (error: Exception) {
+            marker.delete()
+            throw error
+        }
     }
 
     fun setupEncryption(passphrase: String): BackupKeyMaterial {
+        require(passphrase.isNotBlank()) { "backup passphrase must not be blank" }
+        if (credentials.get(BACKUP_SESSION_KEY) != null) {
+            throw IllegalStateException("backup encryption is already set up")
+        }
         val material = BackupCrypto.createEncryptedMaterial(passphrase, listOf(database.deviceId))
         credentials.put(BACKUP_SESSION_KEY, encodeSession(material))
         database.settings.put(VaultSettingsKeys.BACKUP_ENCRYPTION_ENABLED, "true")
+        database.settings.put(VaultSettingsKeys.BACKUP_RECOVERY_CONFIRMED, "false")
         return material
+    }
+
+    fun acknowledgeRecoveryKey() {
+        database.settings.put(VaultSettingsKeys.BACKUP_RECOVERY_CONFIRMED, "true")
+        database.settings.put(VaultSettingsKeys.BACKUP_SETUP_COMPLETE, "true")
     }
 
     fun targets(): List<StoredSyncTarget> = database.syncStore.listTargets()
 
-    fun saveTarget(target: StoredSyncTarget, secret: String) {
+    fun saveTarget(target: StoredSyncTarget, secret: String, enqueue: Boolean = true) {
         database.syncStore.upsertTarget(target)
         credentials.put(target.id, secret)
-        SyncWorker.enqueue(context)
+        if (enqueue && encryptionReady()) {
+            SyncWorker.enqueue(context)
+        }
     }
 
     fun removeTarget(id: String) {
@@ -90,11 +140,14 @@ class SyncCoordinator(
         credentials.delete(id)
     }
 
-    private fun adapters(): List<CoreSyncAdapter> =
-        database.syncStore.enabledTargets().map { adapterFor(it) }
+    fun vaultIsEmpty(): Boolean = database.store.listIncludingDeleted().isEmpty()
 
-    private fun adapterFor(target: StoredSyncTarget): CoreSyncAdapter {
-        val secret = credentials.get(target.id).orEmpty()
+    private fun adapters(): List<CoreSyncAdapter> =
+        database.syncStore.enabledTargets().map { target ->
+            adapterFor(target, credentials.get(target.id).orEmpty())
+        }
+
+    private fun adapterFor(target: StoredSyncTarget, secret: String): CoreSyncAdapter {
         return when (target.kind) {
             "WEBDAV" -> WebDavSyncAdapter(
                 targetId = target.id,
@@ -126,17 +179,20 @@ class SyncCoordinator(
 
     private fun sessionForBackup(): BackupSession {
         val stored = credentials.get(BACKUP_SESSION_KEY)
-        return if (encryptionEnabled() && stored != null) {
-            val parts = stored.split('\n')
+        return if (encryptionEnabled()) {
+            val parts = stored!!.split('\n')
             val manifest = ManifestCodec.decode(android.util.Base64.decode(parts[0], android.util.Base64.DEFAULT))
             val dataKey = android.util.Base64.decode(parts[1], android.util.Base64.DEFAULT)
             BackupSession(manifest, dataKey, true)
-        } else if (!encryptionEnabled()) {
-            BackupSession(BackupCrypto.createUnencryptedManifest(listOf(database.deviceId)), null, false)
         } else {
-            val material = setupEncryption("temporary-setup-passphrase")
-            BackupSession(material.manifest, material.dataKey, true)
+            BackupSession(BackupCrypto.createUnencryptedManifest(listOf(database.deviceId)), null, false)
         }
+    }
+
+    private fun persistSession(session: BackupSession) {
+        val manifest = android.util.Base64.encodeToString(ManifestCodec.encode(session.manifest), android.util.Base64.NO_WRAP)
+        val key = android.util.Base64.encodeToString(session.dataKey, android.util.Base64.NO_WRAP)
+        credentials.put(BACKUP_SESSION_KEY, "$manifest\n$key")
     }
 
     private fun encodeSession(material: BackupKeyMaterial): String {
@@ -147,5 +203,6 @@ class SyncCoordinator(
 
     companion object {
         const val BACKUP_SESSION_KEY = "backup-session"
+        private val backupMutex = Mutex()
     }
 }

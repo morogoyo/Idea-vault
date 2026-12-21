@@ -58,16 +58,23 @@ class RestoreEngine(
                 throw RestoreFailedException("manifest authentication failed", error)
             }
             val session = BackupSession(manifest, dataKey, manifest.encryptionEnabled)
+            lastUnlockedSession = session
             val snapshotObject = latestSnapshot(adapter)
                 ?: throw RestoreFailedException("backup has no snapshot")
             val snapshotRaw = adapter.getObject(snapshotObject)
                 ?: throw RestoreFailedException("latest snapshot is missing")
             val snapshotPlain = decrypt(session, snapshotObject, snapshotRaw)
-            importSnapshot(snapshotPlain)
-            replayChanges(adapter, session)
-            fetchBlobs(adapter, session)
+            val stagedChanges = stageChanges(adapter, session)
+            val stagedBlobs = stageBlobs(adapter, session, stagedChanges)
+            destination.engine.inTransaction {
+                importSnapshot(snapshotPlain)
+                applyStagedChanges(stagedChanges)
+                stagedBlobs.forEach { (hash, plain) ->
+                    destination.blobs.put(plain)
+                    destination.syncStore.markBlob(hash, pending = false, byteSize = plain.size)
+                }
+            }
             destinationSnapshots.deleteSnapshot(snapshotPath)
-            dataKey?.fill(0)
             return RestoreReport(
                 ideaCount = destination.ideas.listIncludingDeleted().size,
                 projectCount = destination.projects.listAll().size,
@@ -92,8 +99,16 @@ class RestoreEngine(
         }
     }
 
+    var lastUnlockedSession: BackupSession? = null
+        private set
+
     private fun unlock(manifest: com.morogoyo.ideavault.core.backup.BackupManifest, secret: RestoreSecret): ByteArray? {
-        if (!manifest.encryptionEnabled) return null
+        if (!manifest.encryptionEnabled) {
+            if (secret !is RestoreSecret.Unencrypted) {
+                throw RestoreFailedException("backup is not encrypted; refusing passphrase restore of an unencrypted manifest")
+            }
+            return null
+        }
         return try {
             when (secret) {
                 is RestoreSecret.Passphrase -> BackupCrypto.unlockWithPassphrase(manifest, secret.value)
@@ -106,10 +121,9 @@ class RestoreEngine(
     }
 
     private suspend fun latestSnapshot(adapter: CoreSyncAdapter): String? =
-        adapter.listObjects("${BackupFormat.ROOT}/snapshots/")
-            .map { it.path }
-            .filter { ChangePaths.isSnapshot(it) }
-            .maxOrNull()
+        ChangePaths.latestSnapshot(
+            adapter.listObjects("${BackupFormat.ROOT}/snapshots/").map { it.path },
+        )
 
     private fun decrypt(session: BackupSession, path: String, raw: ByteArray): ByteArray =
         try {
@@ -132,7 +146,9 @@ class RestoreEngine(
             Files.write(temp, bytes)
             val source = openSnapshotEngine(temp)
             try {
+                destination.engine.inTransaction {
                 copyReplica(source, destination.engine)
+            }
             } finally {
                 source.close()
             }
@@ -141,7 +157,40 @@ class RestoreEngine(
         }
     }
 
-    private suspend fun replayChanges(adapter: CoreSyncAdapter, session: BackupSession) {
+    private suspend fun stageChanges(adapter: CoreSyncAdapter, session: BackupSession): List<Pair<ChangeRecord, String>> {
+        val refs = adapter.listObjects("${BackupFormat.ROOT}/changes/")
+            .filter { ChangePaths.isChange(it.path) && !ChangePaths.isCollisionRename(it.path) }
+            .distinctBy { it.path }
+            .sortedWith(compareBy({ ChangePaths.parseDevice(it.path) }, { ChangePaths.parseSequence(it.path) ?: 0L }))
+        requireContiguousChanges(refs.map { it.path })
+        return refs.map { ref ->
+            val raw = adapter.getObject(ref.path)
+                ?: throw RestoreFailedException("change object is missing: ${ref.path}")
+            val plain = decrypt(session, ref.path, raw)
+            ChangeCodec.decode(plain) to BackupCrypto.sha256Hex(plain)
+        }
+    }
+
+    private suspend fun stageBlobs(
+        adapter: CoreSyncAdapter,
+        session: BackupSession,
+        changes: List<Pair<ChangeRecord, String>>,
+    ): Map<String, ByteArray> {
+        val hashes = changes.flatMap { it.first.referencedBlobs() }.distinct()
+        val staged = linkedMapOf<String, ByteArray>()
+        hashes.forEach { hash ->
+            val path = BackupLayout.blobPath(hash)
+            val raw = adapter.getObject(path) ?: return@forEach
+            val plain = decrypt(session, path, raw)
+            if (BackupCrypto.sha256Hex(plain) != hash) {
+                throw RestoreFailedException("blob hash mismatch for $hash")
+            }
+            staged[hash] = plain
+        }
+        return staged
+    }
+
+    private fun applyStagedChanges(changes: List<Pair<ChangeRecord, String>>) {
         val merge = MergeEngine(
             ideas = destination.ideas,
             projects = destination.projects,
@@ -149,39 +198,21 @@ class RestoreEngine(
             syncStore = destination.syncStore,
             clockMs = { System.currentTimeMillis() },
         )
-        adapter.listObjects("${BackupFormat.ROOT}/changes/")
-            .filter { ChangePaths.isChange(it.path) }
-            .sortedWith(compareBy({ ChangePaths.parseDevice(it.path) }, { ChangePaths.parseSequence(it.path) ?: 0L }))
-            .forEach { ref ->
-                val raw = adapter.getObject(ref.path) ?: return@forEach
-                val plain = decrypt(session, ref.path, raw)
-                val record = ChangeCodec.decode(plain)
-                record.referencedBlobs().forEach { hash ->
-                    fetchOneBlob(adapter, session, hash)
+        changes.forEach { (record, hash) ->
+            merge.apply(record, hash)
+        }
+    }
+
+    private fun requireContiguousChanges(paths: List<String>) {
+        paths.groupBy { ChangePaths.parseDevice(it) }.forEach { (device, devicePaths) ->
+            val sequences = devicePaths.mapNotNull { ChangePaths.parseSequence(it) }.sorted()
+            sequences.forEachIndexed { index, seq ->
+                val expected = (index + 1).toLong()
+                if (seq != expected) {
+                    throw RestoreFailedException("change sequence gap for device $device: expected $expected but found $seq")
                 }
-                merge.apply(record, BackupCrypto.sha256Hex(plain))
-            }
-    }
-
-    private suspend fun fetchBlobs(adapter: CoreSyncAdapter, session: BackupSession) {
-        destination.ideas.listIncludingDeleted().forEach { idea ->
-            listOfNotNull(idea.audioBlob, idea.inkBlob, idea.inkPreviewBlob).forEach { hash ->
-                fetchOneBlob(adapter, session, hash.sha256)
             }
         }
-    }
-
-    private suspend fun fetchOneBlob(adapter: CoreSyncAdapter, session: BackupSession, hash: String) {
-        val blobHash = com.morogoyo.ideavault.core.BlobHash(hash)
-        if (destination.blobs.contains(blobHash)) return
-        val path = BackupLayout.blobPath(hash)
-        val raw = adapter.getObject(path) ?: run {
-            destination.syncStore.markBlob(hash, pending = true, byteSize = 0)
-            return
-        }
-        val plain = decrypt(session, path, raw)
-        destination.blobs.put(plain)
-        destination.syncStore.markBlob(hash, pending = false, byteSize = plain.size)
     }
 }
 
@@ -193,6 +224,7 @@ fun copyReplica(source: SqlEngine, destination: SqlEngine) {
         engine = destination,
         snapshots = NoOpSnapshotStore,
     ).migrateTo(SchemaVersion.CURRENT)
+    destination.inTransaction {
     listOf("ideas", "projects", "prompts", "settings", "suggestion_dismissals", "attachments").forEach { table ->
         destination.execute("DELETE FROM $table")
         source.query("SELECT * FROM $table").forEach { row ->
@@ -217,6 +249,7 @@ fun copyReplica(source: SqlEngine, destination: SqlEngine) {
                 listOf(row["id"], row["title"], row["typed_text"], row["transcript"], row["ocr_text"]),
             )
         }
+    }
     }
 }
 

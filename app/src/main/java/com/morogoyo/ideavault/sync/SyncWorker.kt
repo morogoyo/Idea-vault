@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.morogoyo.ideavault.IdeaVaultApplication
+import com.morogoyo.ideavault.core.sync.EncryptionSetupRequiredException
 import java.util.concurrent.TimeUnit
 
 class SyncWorker(
@@ -23,10 +24,13 @@ class SyncWorker(
         val db = app.session.ensureOpen()
         if (db.syncStore.enabledTargets().isEmpty()) return Result.success()
         val coordinator = SyncCoordinator(applicationContext, db)
-        val result = coordinator.backupNow()
-        return if (result.results.all { it.success } || result.anySuccess) {
+        if (!coordinator.encryptionReady()) return Result.success()
+        return try {
+            val result = coordinator.backupNow()
+            if (result.results.all { it.success }) Result.success() else Result.retry()
+        } catch (_: EncryptionSetupRequiredException) {
             Result.success()
-        } else {
+        } catch (_: Exception) {
             Result.retry()
         }
     }
@@ -35,12 +39,14 @@ class SyncWorker(
         const val PERIODIC_NAME = "idea-vault-periodic-sync"
         const val ONE_SHOT_NAME = "idea-vault-backup-now"
 
+        private fun constraints(): Constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
+            .build()
+
         fun enqueue(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
             val periodic = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS)
-                .setConstraints(constraints)
+                .setConstraints(constraints())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
@@ -51,16 +57,13 @@ class SyncWorker(
         }
 
         fun backupNow(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
             val request = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(constraints)
+                .setConstraints(constraints())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 ONE_SHOT_NAME,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.KEEP,
                 request,
             )
         }

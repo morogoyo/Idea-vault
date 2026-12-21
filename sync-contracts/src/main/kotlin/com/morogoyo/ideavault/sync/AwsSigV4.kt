@@ -79,8 +79,9 @@ object AwsSigV4 {
 
     private fun canonicalUri(rawPath: String?): String {
         val path = if (rawPath.isNullOrEmpty()) "/" else rawPath
-        return path.split('/').joinToString("/") { segment -> uriEncode(segment, encodeSlash = false) }
-            .ifEmpty { "/" }
+        return path.split('/').joinToString("/") { segment ->
+            uriEncode(decode(segment), encodeSlash = false)
+        }.ifEmpty { "/" }
             .let { if (path.startsWith("/") && !it.startsWith("/")) "/$it" else it }
     }
 

@@ -8,17 +8,53 @@ import com.morogoyo.ideavault.core.sync.copyReplica
 import java.io.File
 
 /**
- * Portable backup snapshot. SQLCipher VACUUM INTO stays encrypted with the
- * device key, so remote snapshots are exported as a standard SQLite file and
- * then wrapped with the backup data key.
+ * Portable backup snapshot. Live SQLCipher files stay on device. Export reads
+ * inside one transaction, writes a temporary SQLite file outside cache, then
+ * deletes every temp file in finally. The uploaded snapshot is wrapped with the
+ * backup data key by the sync engine.
  */
 class AndroidSnapshotExporter(
     private val engine: SqlEngine,
-    private val cacheDir: File,
+    private val workDir: File,
 ) : SnapshotExporter {
     override fun exportBytes(): ByteArray {
-        cacheDir.mkdirs()
-        val file = File(cacheDir, "backup-snapshot.sqlite")
+        workDir.mkdirs()
+        val consistent = File(workDir, "vacuum-into.snapshot")
+        val portable = File(workDir, "portable-snapshot.sqlite")
+        return try {
+            if (consistent.exists()) consistent.delete()
+            engine.vacuumInto(consistent.absolutePath)
+            engine.inTransaction {
+                writePortableSnapshot(portable)
+            }
+            portable.readBytes()
+        } finally {
+            consistent.delete()
+            portable.delete()
+            File(portable.absolutePath + "-journal").delete()
+            File(portable.absolutePath + "-wal").delete()
+            File(portable.absolutePath + "-shm").delete()
+        }
+    }
+
+    override fun importBytes(bytes: ByteArray) {
+        workDir.mkdirs()
+        val file = File(workDir, "restore-snapshot.sqlite")
+        try {
+            file.writeBytes(bytes)
+            val source = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+            try {
+                copyFromAndroid(source, engine)
+            } finally {
+                source.close()
+            }
+        } finally {
+            file.delete()
+            File(file.absolutePath + "-journal").delete()
+        }
+    }
+
+    private fun writePortableSnapshot(file: File) {
         if (file.exists()) file.delete()
         val db = SQLiteDatabase.openOrCreateDatabase(file, null)
         try {
@@ -45,20 +81,6 @@ class AndroidSnapshotExporter(
             }
         } finally {
             db.close()
-        }
-        return file.readBytes().also { file.delete() }
-    }
-
-    override fun importBytes(bytes: ByteArray) {
-        cacheDir.mkdirs()
-        val file = File(cacheDir, "restore-snapshot.sqlite")
-        file.writeBytes(bytes)
-        val source = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-        try {
-            copyFromAndroid(source, engine)
-        } finally {
-            source.close()
-            file.delete()
         }
     }
 

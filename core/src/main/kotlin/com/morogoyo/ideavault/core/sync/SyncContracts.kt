@@ -65,8 +65,8 @@ object SnapshotRetention {
 
     fun victims(snapshotPaths: List<String>, keepLast: Int = KEEP_LAST): List<String> {
         if (snapshotPaths.size <= keepLast) return emptyList()
-        val ordered = snapshotPaths.sorted()
-        val latest = ordered.last()
+        val ordered = snapshotPaths.sortedWith(compareBy({ ChangePaths.snapshotTimestamp(it) }, { it }))
+        val latest = ChangePaths.latestSnapshot(snapshotPaths) ?: return emptyList()
         return ordered.dropLast(keepLast).filter { it != latest }
     }
 }

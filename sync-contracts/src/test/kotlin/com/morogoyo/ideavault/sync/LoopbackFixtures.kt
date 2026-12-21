@@ -36,9 +36,20 @@ class LoopbackS3Server(
                         ?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }
                         .orEmpty()
                     val keys = objects.keys.filter { it.startsWith(prefix) }.sorted()
+                    val token = query.split('&')
+                        .firstOrNull { it.startsWith("continuation-token=") }
+                        ?.substringAfter("=")
+                        ?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) }
+                    val start = token?.toIntOrNull() ?: 0
+                    val pageSize = 1000
+                    val page = keys.drop(start).take(pageSize)
+                    val next = start + page.size
+                    val truncated = next < keys.size
                     val xml = buildString {
                         append("<ListBucketResult>")
-                        keys.forEach { append("<Contents><Key>$it</Key></Contents>") }
+                        append("<IsTruncated>$truncated</IsTruncated>")
+                        if (truncated) append("<NextContinuationToken>$next</NextContinuationToken>")
+                        page.forEach { append("<Contents><Key>$it</Key></Contents>") }
                         append("</ListBucketResult>")
                     }
                     respond(exchange, 200, xml.toByteArray())
@@ -77,22 +88,26 @@ class LoopbackS3Server(
     }
 }
 
-class LoopbackWebDavServer : AutoCloseable {
+class LoopbackWebDavServer(
+    private val basePath: String = "",
+) : AutoCloseable {
     private val objects = ConcurrentHashMap<String, ByteArray>()
     private val collections = ConcurrentHashMap.newKeySet<String>().apply { add("") }
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     val endpoint: String
+    private val normalizedBase = basePath.trim('/').let { if (it.isEmpty()) "" else "/$it" }
 
     init {
         server.createContext("/") { exchange -> handle(exchange) }
         server.start()
-        endpoint = "http://127.0.0.1:${server.address.port}"
+        endpoint = "http://127.0.0.1:${server.address.port}$normalizedBase"
     }
 
     fun stored(path: String): ByteArray? = objects[path.trimStart('/')]
 
     private fun handle(exchange: HttpExchange) {
-        val path = exchange.requestURI.path.trimStart('/')
+        val raw = exchange.requestURI.path
+        val path = raw.removePrefix(normalizedBase).trimStart('/')
         val method = exchange.requestMethod.uppercase()
         try {
             when (method) {
@@ -119,11 +134,11 @@ class LoopbackWebDavServer : AutoCloseable {
                 "PROPFIND" -> {
                     val prefix = path.trimEnd('/')
                     val hrefs = mutableListOf<String>()
-                    hrefs += "/$prefix/"
-                    collections.filter { it.startsWith(prefix) && it != prefix }.forEach { hrefs += "/$it/" }
+                    hrefs += "$normalizedBase/$prefix/"
+                    collections.filter { it.startsWith(prefix) && it != prefix }.forEach { hrefs += "$normalizedBase/$it/" }
                     objects.keys.filter { key ->
                         prefix.isEmpty() || key.startsWith(prefix)
-                    }.forEach { hrefs += "/$it" }
+                    }.forEach { hrefs += "$normalizedBase/$it" }
                     val xml = buildString {
                         append("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">""")
                         hrefs.distinct().forEach { href ->

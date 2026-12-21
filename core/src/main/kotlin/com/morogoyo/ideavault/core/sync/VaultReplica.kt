@@ -59,11 +59,26 @@ object ChangePaths {
         return path.substring(index + marker.length).substringBefore('/')
     }
 
-    fun isChange(path: String): Boolean = path.contains("/changes/") && path.contains(".change")
+    fun isChange(path: String): Boolean = canonicalChangeName.matches(path.substringAfterLast('/')) && path.contains("/changes/")
 
     fun isSnapshot(path: String): Boolean = path.contains("/snapshots/") && path.endsWith(".snapshot")
+
+    fun snapshotTimestamp(path: String): Long {
+        val name = path.substringAfterLast('/').removeSuffix(".snapshot")
+        return name.substringAfterLast('-').toLongOrNull() ?: 0L
+    }
+
+    fun latestSnapshot(paths: List<String>): String? =
+        paths.filter { isSnapshot(it) }.maxWithOrNull(compareBy({ snapshotTimestamp(it) }, { it }))
+
+    private val canonicalChangeName = Regex("""^\d+\.change$""")
 
     fun isBlob(path: String): Boolean = path.contains("/blobs/")
 
     fun isManifest(path: String): Boolean = path == BackupLayout.manifestPath() || path.endsWith("/manifest.json")
+
+    fun isCollisionRename(path: String): Boolean {
+        val name = path.substringAfterLast('/')
+        return name.contains(".change.") || name.contains(".snapshot.") || name.matches(Regex("""^[0-9a-f]{64}\.[0-9a-f]+$"""))
+    }
 }

@@ -3,7 +3,7 @@ package com.morogoyo.ideavault.core.backup
 import java.security.SecureRandom
 
 /**
- * 128-bit recovery key encoded as Crockford Base32 in 8 groups of 4.
+ * 160-bit recovery key encoded as Crockford Base32 in 8 groups of 4.
  */
 object RecoveryKey {
     private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

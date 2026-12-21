@@ -130,15 +130,21 @@ class SyncEngine(
             if (remote.formatVersion > session.manifest.formatVersion) {
                 throw IllegalStateException("remote backup format is newer; refusing to overwrite")
             }
-            if (session.dataKey != null) {
+            if (remote.encryptionEnabled != session.encryptionEnabled) {
+                throw IllegalStateException("local and remote backup encryption modes differ")
+            }
+            if (session.encryptionEnabled) {
                 BackupCrypto.verifyManifest(remote, session.dataKey)
+            } else {
+                BackupCrypto.verifyManifest(remote, null)
             }
         }
     }
 
     private suspend fun push(adapter: CoreSyncAdapter, session: BackupSession): Int {
         var uploaded = 0
-        replica.syncStore.pendingChanges().forEach { pending ->
+        val alreadyPushed = replica.syncStore.state(adapter.targetId).lastPushedSequence
+        replica.syncStore.pendingChangesAfter(alreadyPushed).forEach { pending ->
             pending.record.referencedBlobs().forEach { hash ->
                 val bytes = replica.blobs.get(com.morogoyo.ideavault.core.BlobHash(hash)) ?: return@forEach
                 val path = BackupLayout.blobPath(hash)
@@ -155,7 +161,8 @@ class SyncEngine(
     private suspend fun pull(adapter: CoreSyncAdapter, session: BackupSession): Int {
         var pulled = 0
         val objects = adapter.listObjects(BackupLayout.manifestPath().substringBeforeLast('/') + "/")
-        objects.filter { ChangePaths.isChange(it.path) }
+        objects.filter { ChangePaths.isChange(it.path) && !ChangePaths.isCollisionRename(it.path) }
+            .distinctBy { it.path }
             .sortedWith(compareBy({ ChangePaths.parseDevice(it.path) }, { ChangePaths.parseSequence(it.path) ?: 0L }))
             .forEach { ref ->
                 val raw = adapter.getObject(ref.path) ?: return@forEach
@@ -183,6 +190,10 @@ class SyncEngine(
             return
         }
         val plain = decodeObject(session, path, raw)
+        if (BackupCrypto.sha256Hex(plain) != hash) {
+            replica.syncStore.markBlob(hash, pending = true, byteSize = 0)
+            throw IllegalStateException("blob hash mismatch for $hash")
+        }
         replica.blobs.put(plain)
         replica.syncStore.markBlob(hash, pending = false, byteSize = plain.size)
     }
@@ -211,7 +222,7 @@ class SyncEngine(
             .filter { ChangePaths.isSnapshot(it) }
         check(remaining.isNotEmpty() || snapshots.isEmpty()) { "compaction must preserve the latest good snapshot" }
         if (snapshots.isNotEmpty()) {
-            check(remaining.contains(snapshots.maxOrNull())) { "latest good snapshot must be preserved" }
+            check(remaining.contains(ChangePaths.latestSnapshot(snapshots))) { "latest good snapshot must be preserved" }
         }
     }
 
@@ -223,6 +234,10 @@ class SyncEngine(
         encrypt: Boolean,
     ) {
         SyncObjectGuard.requireAllowed(path)
+        if (adapter.headObject(path) != null && (ChangePaths.isChange(path) || ChangePaths.isBlob(path) || ChangePaths.isSnapshot(path))) {
+            uploadOrder += path
+            return
+        }
         val bytes = if (encrypt) {
             val key = session.dataKey ?: throw IllegalStateException("encrypted backup requires a data key")
             BackupCrypto.encryptObject(key, path, plaintext)

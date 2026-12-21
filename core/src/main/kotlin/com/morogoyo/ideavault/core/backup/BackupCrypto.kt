@@ -72,7 +72,7 @@ object BackupCrypto {
             devices = devices,
             authenticationTagBase64 = "pending",
         )
-        return unsigned.copy(authenticationTagBase64 = authenticateUnencrypted(unsigned))
+        return unsigned.copy(authenticationTagBase64 = checksumUnencrypted(unsigned))
     }
 
     fun unlockWithPassphrase(manifest: BackupManifest, passphrase: String): ByteArray {
@@ -104,7 +104,7 @@ object BackupCrypto {
             require(dataKey != null) { "encrypted manifests require the backup data key to verify" }
             authenticate(manifest.copy(authenticationTagBase64 = null), dataKey)
         } else {
-            authenticateUnencrypted(manifest.copy(authenticationTagBase64 = null))
+            checksumUnencrypted(manifest.copy(authenticationTagBase64 = null))
         }
         if (!MessageDigest.isEqual(expected.toByteArray(Charsets.UTF_8), actual.toByteArray(Charsets.UTF_8))) {
             throw BackupCryptoException("manifest authentication failed")
@@ -165,7 +165,11 @@ object BackupCrypto {
         }
     }
 
-    private fun authenticateUnencrypted(manifest: BackupManifest): String {
+    /**
+     * Unencrypted manifests carry a public checksum only. Anyone can recompute it,
+     * so it detects accidental corruption and is not an authenticity proof.
+     */
+    private fun checksumUnencrypted(manifest: BackupManifest): String {
         val publicKey = "idea-vault-unencrypted-manifest-v1".toByteArray(Charsets.UTF_8)
         return Base64.getEncoder().encodeToString(hmac(publicKey, ManifestCodec.canonicalBytes(manifest)))
     }

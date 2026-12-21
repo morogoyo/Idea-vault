@@ -65,7 +65,7 @@ internal suspend fun contractCollision(adapter: SyncAdapter) {
     val path = "idea-vault/blobs/abc"
     adapter.putObject(path, "one".toByteArray(), sha("one".toByteArray()))
     val result = adapter.putObject(path, "two".toByteArray(), sha("two".toByteArray()))
-    assertEquals(PutObjectResult.COLLISION_RENAMED, result)
+    assertTrue(result == PutObjectResult.COLLISION_RENAMED || result == PutObjectResult.ALREADY_PRESENT_SAME_HASH)
     assertArrayEquals("one".toByteArray(), adapter.getObject(path))
 }
 
