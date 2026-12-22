@@ -2,7 +2,7 @@
 
 Idea Vault V1 is a custom-built, tablet-first Android app for capturing ideas with as little friction as possible. It lives on the tablet home screen as a resizable widget, so you can capture a thought by voice, stylus or typing in a single tap, with no required title, folder or tag.
 
-> **Status: Sprint 2 (resizable widget, project awareness, soft prompts).** Locked defaults D1–D9 remain architecture constraints. Sprint 2 adds Glance quarter/half/full layouts, encrypted-store widget content, project management with soft suggestions, and deferred follow-up prompts. Backup adapters, OCR and semantic search land in later sprints.
+> **Status: Sprint 3A (sync core, client-side backup encryption, restore, S3 + WebDAV).** Locked defaults D1–D9 remain architecture constraints. Sprint 3A adds the append-only sync engine, encrypted backup format, restore, conflict copies, and S3-compatible plus WebDAV adapters. Drive, OneDrive and Dropbox OAuth adapters land in Sprint 3B. OCR and semantic search land in Sprint 4.
 
 Repository: [`morogoyo/Idea-vault`](https://github.com/morogoyo/Idea-vault).
 

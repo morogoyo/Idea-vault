@@ -10,6 +10,7 @@ import com.morogoyo.ideavault.core.storage.SqlProjectStore
 import com.morogoyo.ideavault.core.storage.SqlPromptStore
 import com.morogoyo.ideavault.core.storage.SqlSettingsStore
 import com.morogoyo.ideavault.core.storage.SqlSuggestionDismissalStore
+import com.morogoyo.ideavault.core.storage.SqlSyncStore
 import com.morogoyo.ideavault.core.storage.SqlVaultStore
 import java.io.File
 import java.util.UUID
@@ -21,6 +22,7 @@ class VaultDatabase private constructor(
     val dismissals: SqlSuggestionDismissalStore,
     val settings: SqlSettingsStore,
     val blobs: EncryptedFileBlobStore,
+    val syncStore: SqlSyncStore,
     val deviceId: DeviceId,
     val engine: SqlCipherEngine,
 ) {
@@ -38,6 +40,7 @@ class VaultDatabase private constructor(
             val dbWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.DB_WRAP_ALIAS)
             val blobWrapper = AndroidKeystoreKeyWrapper(AndroidKeystoreKeyWrapper.BLOB_WRAP_ALIAS)
             val dbKey = cachedKey ?: unwrapOrCreateDbKey(dbFile, keyFile, dbWrapper).also { cachedKey = it }
+            recoverInterruptedRestore(vaultDir, dbFile)
             val engine = SqlCipherEngine(dbFile, dbKey)
             SchemaMigrator(
                 engine = engine,
@@ -52,9 +55,21 @@ class VaultDatabase private constructor(
                 dismissals = SqlSuggestionDismissalStore(engine),
                 settings = SqlSettingsStore(engine),
                 blobs = blobs,
+                syncStore = SqlSyncStore(engine),
                 deviceId = DeviceId(stableDeviceId(context)),
                 engine = engine,
             )
+        }
+
+        private fun recoverInterruptedRestore(vaultDir: File, dbFile: File) {
+            val marker = File(vaultDir, "restore-in-progress")
+            val snapshot = File(vaultDir, "snapshots/pre-migration.snapshot")
+            if (marker.exists() && snapshot.exists()) {
+                snapshot.copyTo(dbFile, overwrite = true)
+                File(dbFile.absolutePath + "-wal").delete()
+                File(dbFile.absolutePath + "-shm").delete()
+            }
+            marker.delete()
         }
 
         private fun unwrapOrCreateDbKey(

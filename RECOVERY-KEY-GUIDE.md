@@ -1,6 +1,6 @@
 # Idea Vault Recovery Key Guide (outline)
 
-> **Status: outline, Sprint 0.** Backup encryption and recovery are planned for Sprint 3A. No backup or recovery screens exist yet, so every button, screen and field name below is a placeholder marked **[UI label TBD]**. This guide will be checked against the `uat` build before release. It describes the locked design; it does not describe working software yet.
+> **Status: Sprint 3A.** Backup encryption is on by default when a cloud target is configured. Settings labels below match the Sprint 3A screens. Live-account restore on a physical tablet still needs a configured S3 or WebDAV target.
 
 ## Contents
 
@@ -31,8 +31,8 @@
 
 ## 3. When the key is created and shown
 
-- Planned timing: when you turn on backup encryption while setting up a cloud backup target. Because encryption is on by default when a cloud target is configured, this is expected during backup setup. **[UI label TBD — Sprint 3A]**
-- The generated recovery key is **shown once**. The exact screen, and whether the app asks you to confirm that you saved it, are **[UI label TBD — Sprint 3A]**.
+- The recovery key is generated when you set a backup passphrase and tap **Back up now** in **Settings**. Encryption is on by default when a cloud target is configured.
+- The generated recovery key is **shown once** on the **Your recovery key** card. Continue stays disabled until **I have saved my recovery key somewhere safe.** is ticked.
 - If you turn backup encryption off, there is no encrypted backup to recover, and the app warns that the storage provider can read your data.
 - Whether the app can show or replace the recovery key later is not specified yet. **[TBD — confirm during Sprint 3A]**
 

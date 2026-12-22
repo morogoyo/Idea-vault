@@ -196,7 +196,7 @@ class Sprint2ProjectPromptTest {
             engine = engine,
             snapshots = com.morogoyo.ideavault.core.storage.FileSnapshotStore(engine, dbPath),
         ).migrateTo(SchemaVersion.CURRENT)
-        assertEquals(2, engine.userVersion())
+        assertEquals(3, engine.userVersion())
         val projects = SqlProjectStore(engine)
         assertEquals(3, projects.listActive().size)
         assertEquals("survives upgrade", SqlVaultStore(engine).get(IdeaId("keep"))!!.typedText)

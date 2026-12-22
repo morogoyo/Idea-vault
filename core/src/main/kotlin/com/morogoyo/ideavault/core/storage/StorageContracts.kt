@@ -10,7 +10,7 @@ import com.morogoyo.ideavault.core.Prompt
  * Schema version recorded by the local store (`PRAGMA user_version` on SQLite).
  */
 object SchemaVersion {
-    const val CURRENT: Int = 2
+    const val CURRENT: Int = 3
 }
 
 data class SchemaDescriptor(
@@ -63,6 +63,14 @@ object LiveDatabaseFiles {
 
     fun isForbiddenSyncObject(path: String): Boolean {
         val name = path.substringAfterLast('/')
-        return name in forbiddenSyncNames || name.endsWith(".db") || name.endsWith(".db-wal") || name.endsWith(".db-shm")
+        val lower = name.lowercase()
+        return name in forbiddenSyncNames ||
+            lower.endsWith(".db") ||
+            lower.endsWith("-wal") ||
+            lower.endsWith("-shm") ||
+            lower.endsWith(".db-wal") ||
+            lower.endsWith(".db-shm") ||
+            lower.contains(".db-wal") ||
+            lower.contains(".db-shm")
     }
 }

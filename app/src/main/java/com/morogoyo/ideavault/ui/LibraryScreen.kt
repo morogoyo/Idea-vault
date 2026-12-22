@@ -68,6 +68,9 @@ fun LibraryScreen(
     onCapture: (String) -> Unit,
     initialIdeaId: String? = null,
     onOpenProjects: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenConflicts: () -> Unit = {},
+    onOpenRestore: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var ideas by remember { mutableStateOf<List<Idea>>(emptyList()) }
@@ -165,6 +168,9 @@ fun LibraryScreen(
                         }
                     },
                     onOpenProjects = onOpenProjects,
+                    onOpenSettings = onOpenSettings,
+                    onOpenConflicts = onOpenConflicts,
+                    onOpenRestore = onOpenRestore,
                     modifier = ComposeModifier
                         .width(400.dp)
                         .fillMaxHeight(),
@@ -245,6 +251,9 @@ fun LibraryScreen(
                     }
                 },
                 onOpenProjects = onOpenProjects,
+                onOpenSettings = onOpenSettings,
+                onOpenConflicts = onOpenConflicts,
+                onOpenRestore = onOpenRestore,
                 modifier = ComposeModifier.fillMaxSize(),
             )
         }
@@ -273,6 +282,9 @@ private fun IdeaListPane(
     onSnoozePrompt: () -> Unit,
     onDismissPrompt: () -> Unit,
     onOpenProjects: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenConflicts: () -> Unit = {},
+    onOpenRestore: () -> Unit = {},
     modifier: ComposeModifier,
 ) {
     Column(
@@ -285,8 +297,19 @@ private fun IdeaListPane(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text("Ideas", style = MaterialTheme.typography.headlineSmall)
-            TextButton(onClick = onOpenProjects, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
-                Text("Projects")
+            Row {
+                TextButton(onClick = onOpenProjects, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
+                    Text("Projects")
+                }
+                TextButton(onClick = onOpenConflicts, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
+                    Text("Conflicts")
+                }
+                TextButton(onClick = onOpenSettings, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
+                    Text("Settings")
+                }
+                TextButton(onClick = onOpenRestore, modifier = ComposeModifier.sizeIn(minHeight = 48.dp)) {
+                    Text("Restore")
+                }
             }
         }
         Spacer(ComposeModifier.height(12.dp))
@@ -576,7 +599,8 @@ private fun IdeaDetailPane(
                     Button(
                         onClick = {
                             scope.launch {
-                                session.editIdea().editText(idea.id, draftText)
+                                val updated = session.editIdea().editText(idea.id, draftText)
+                                if (updated != null) session.recordIdeaChange(updated)
                                 editing = false
                                 onChanged()
                             }
@@ -607,7 +631,8 @@ private fun IdeaDetailPane(
                 Button(
                     onClick = {
                         scope.launch {
-                            session.deleteIdea().delete(idea.id)
+                            val deleted = session.deleteIdea().delete(idea.id)
+                            if (deleted != null) session.recordIdeaChange(deleted)
                             confirmDelete = false
                             onChanged()
                         }

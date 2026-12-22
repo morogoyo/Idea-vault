@@ -52,6 +52,9 @@ object VaultSettingsKeys {
     const val PROMPTS_ENABLED: String = "prompts_enabled"
     const val PROMPTS_SURFACED_DAY: String = "prompts_surfaced_day"
     const val PROMPTS_SURFACED_COUNT: String = "prompts_surfaced_count"
+    const val BACKUP_ENCRYPTION_ENABLED: String = "backup_encryption_enabled"
+    const val BACKUP_RECOVERY_CONFIRMED: String = "backup_recovery_confirmed"
+    const val BACKUP_SETUP_COMPLETE: String = "backup_setup_complete"
 }
 
 interface DraftRepository {

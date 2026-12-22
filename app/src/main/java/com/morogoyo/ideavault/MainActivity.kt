@@ -21,6 +21,9 @@ import com.morogoyo.ideavault.widget.WidgetLockRefresh
 class MainActivity : ComponentActivity() {
     private var refreshToken by mutableIntStateOf(0)
     private var showProjects by mutableStateOf(false)
+    private var showSettings by mutableStateOf(false)
+    private var showRestore by mutableStateOf(false)
+    private var showConflicts by mutableStateOf(false)
     private var selectedIdeaId by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,17 +34,32 @@ class MainActivity : ComponentActivity() {
         setContent {
             IdeaVaultTheme {
                 Surface(modifier = ComposeModifier.fillMaxSize()) {
-                    if (showProjects) {
-                        ProjectsScreen(
+                    when {
+                        showRestore -> com.morogoyo.ideavault.ui.RestoreScreen(
+                            session = session,
+                            onBack = { showRestore = false },
+                        )
+                        showSettings -> com.morogoyo.ideavault.ui.SettingsScreen(
+                            session = session,
+                            onBack = { showSettings = false },
+                            onRestore = { showRestore = true },
+                        )
+                        showConflicts -> com.morogoyo.ideavault.ui.ConflictsScreen(
+                            session = session,
+                            onBack = { showConflicts = false },
+                        )
+                        showProjects -> ProjectsScreen(
                             session = session,
                             onBack = { showProjects = false },
                         )
-                    } else {
-                        LibraryScreen(
+                        else -> LibraryScreen(
                             session = session,
                             refreshToken = refreshToken,
                             initialIdeaId = selectedIdeaId,
                             onOpenProjects = { showProjects = true },
+                            onOpenSettings = { showSettings = true },
+                            onOpenConflicts = { showConflicts = true },
+                            onOpenRestore = { showRestore = true },
                             onCapture = { mode ->
                                 startActivity(
                                     Intent(this, CaptureActivity::class.java)
